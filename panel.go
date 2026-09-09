@@ -240,6 +240,69 @@ func (p *Panel) cleanup() {
 	}
 }
 
+// ShmPath is where another process can attach to this panel's stream, with
+// [OpenStream]. Empty when the panel has no stream.
+func (p *Panel) ShmPath() string {
+	if p.shmStream == nil {
+		return ""
+	}
+	return p.shmStream.Path()
+}
+
+// EndStream marks the panel's side of the stream finished: a Read on it
+// returns io.EOF instead of blocking forever, here and in a process that
+// took the stream over with [OpenStream]. Call it once the panel process is
+// gone — a reader has no other way to notice that.
+func (p *Panel) EndStream() {
+	if p.shmStream != nil {
+		p.shmStream.CloseRead()
+	}
+}
+
+// Close ends the stream and unmaps it from this process. The mapping is a
+// megabyte per panel and nothing else frees it, so call this once the panel
+// is gone and nothing here is still reading its stream — the memory goes
+// away under a concurrent Read.
+func (p *Panel) Close() {
+	p.EndStream()
+	p.cleanup()
+}
+
+// Stream is an existing panel stream attached from a process other than the
+// one that spawned the panel. It takes the spawner's side of the wire, so the
+// spawner must stop reading and writing it first.
+type Stream struct {
+	buf *shmstream.StreamBuffer
+	io.ReadWriter
+}
+
+// OpenStream attaches to the panel stream at path (see [Panel.ShmPath]),
+// taking the spawner's side of it. Reading resumes exactly where the spawner
+// left off; the cursors live in the shared memory, not in either process.
+func OpenStream(path string) (*Stream, error) {
+	buf, err := shmstream.OpenAs(path, true)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := buf.NewReader()
+	if err != nil {
+		buf.Close()
+		return nil, err
+	}
+	writer, err := buf.NewWriter()
+	if err != nil {
+		buf.Close()
+		return nil, err
+	}
+	return &Stream{buf: buf, ReadWriter: &struct {
+		io.Reader
+		io.Writer
+	}{reader, writer}}, nil
+}
+
+// Close unmaps the stream from this process.
+func (s *Stream) Close() { s.buf.Close() }
+
 func (p *Panel) Run() error {
 	if p.started {
 		return fmt.Errorf("panel already started")
