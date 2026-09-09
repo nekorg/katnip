@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/codelif/shmstream"
@@ -127,11 +128,13 @@ type Config struct {
 
 const kittyCmd = "kitty"
 
-var index uint64 = 0
+// index numbers each panel's control socket. Panels get spawned from
+// several goroutines at once, and two sharing a socket path would fight over
+// remote control.
+var index atomic.Uint64
 
 func NewPanel(name string, config Config) *Panel {
-	socketPath := fmt.Sprintf("/tmp/katnip-%s-%d-%d", name, os.Getpid(), index)
-	index++
+	socketPath := fmt.Sprintf("/tmp/katnip-%s-%d-%d", name, os.Getpid(), index.Add(1)-1)
 
 	args := []string{
 		"+kitten", "panel",
