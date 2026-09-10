@@ -28,7 +28,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -43,6 +42,9 @@ const (
 	// hostSocketWait bounds how long Spawn waits for the new instance to
 	// bind its control socket.
 	hostSocketWait = 10 * time.Second
+	// hostExitWait is how long Close gives the instance to notice its last
+	// window has gone before killing it.
+	hostExitWait = 2 * time.Second
 	// hostPollInterval is how often the host re-reads its window list to
 	// notice panels that have gone. There is no push notification for a
 	// closed window, so this is what backs Panel.Wait.
@@ -70,20 +72,8 @@ type HostConfig struct {
 	// InstanceGroup keeps this instance from being joined by unrelated
 	// kitty invocations.
 	InstanceGroup string
-	// Class is the app id of the instance's own hidden window.
-	Class string
 	// KittyCmd is the kitty binary, default "kitty".
 	KittyCmd string
-
-	// Anchor is the command for the instance's hidden window. kitty exits
-	// when its last window closes, so something has to hold it open for
-	// longer than any panel. Empty re-executes this binary, the same way a
-	// panel does.
-	Anchor []string
-	// AnchorName is the [Register] identity the anchor runs under.
-	AnchorName string
-	// Env is added to the anchor process's environment.
-	Env []string
 }
 
 // Host is a kitty instance that hosts panels.
@@ -92,10 +82,12 @@ type Host struct {
 	k      *Kitty
 	socket string
 
-	// anchor is the hidden window holding the instance open. Nil when this
-	// Host attached to an instance somebody else owns.
-	anchor *Panel
-	owned  bool
+	// proc is the kitty process, for an instance this Host started. Nil
+	// when this Host attached to one somebody else owns.
+	proc  *exec.Cmd
+	owned bool
+	// exited is closed once proc is gone, which takes every panel with it.
+	exited chan struct{}
 
 	panels map[string]*Panel
 
@@ -103,81 +95,56 @@ type Host struct {
 	done      chan struct{}
 }
 
-// Spawn starts a kitty instance with no visible window and returns a host
-// that puts panels in it.
+// Spawn starts a kitty instance whose first window is the panel first, and
+// returns a host that puts further panels in it.
 //
 // The instance is a child of this process and dies with it, so panels do not
-// outlive their supervisor. It stays alive as long as its anchor window does.
-func Spawn(cfg HostConfig) (*Host, error) {
+// outlive their supervisor. It lives as long as it has a window, so it goes
+// away with the last panel rather than with a dedicated one.
+func Spawn(cfg HostConfig, name string, first Config) (*Host, *Panel, error) {
 	if cfg.Socket == "" {
-		return nil, errors.New("katnip: a host needs a control socket path")
-	}
-	if cfg.AnchorName == "" {
-		return nil, errors.New("katnip: a host needs an anchor identity to run")
+		return nil, nil, errors.New("katnip: a host needs a control socket path")
 	}
 
 	// A socket left behind by a host that died would be dialled instead of
 	// the new one, and kitty refuses to bind over it.
 	if err := os.Remove(cfg.Socket); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("clearing a stale host socket: %w", err)
+		return nil, nil, fmt.Errorf("clearing a stale host socket: %w", err)
 	}
 
-	args := []string{
-		"--start-as=hidden",
-		"--listen-on", "unix:" + cfg.Socket,
-		"-o", "allow_remote_control=socket-only",
-	}
-	if cfg.ConfigFile != "" {
-		args = append(args, "--config", cfg.ConfigFile)
-	}
-	for _, o := range cfg.KittyOverrides {
-		args = append(args, "-o", o)
-	}
-	if cfg.InstanceGroup != "" {
-		args = append(args, "--single-instance", "--instance-group", cfg.InstanceGroup)
-	}
-	class := cfg.Class
-	if class == "" {
-		class = cfg.AnchorName
-	}
-	args = append(args, "--class", class)
+	// The instance's settings are the instance's, not this panel's; every
+	// other panel in it inherits them and cannot override them.
+	first.ListenOn = "unix:" + cfg.Socket
+	first.ConfigFile = cfg.ConfigFile
+	first.KittyOverrides = cfg.KittyOverrides
+	first.InstanceGroup = cfg.InstanceGroup
+	first.KittyCmd = cfg.KittyCmd
 
-	anchorCmd := cfg.Anchor
-	if len(anchorCmd) == 0 {
-		anchorCmd = []string{fmt.Sprintf("/proc/%d/exe", os.Getpid())}
+	p := NewPanel(name, first)
+	if p.shmErr != nil {
+		return nil, nil, p.shmErr
 	}
-	args = append(args, anchorCmd...)
-
-	kc := kittyCmd
-	if cfg.KittyCmd != "" {
-		kc = cfg.KittyCmd
-	}
-	cmd := exec.Command(kc, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
-	cmd.Env = append(os.Environ(), GetEnvPair("INSTANCE", cfg.AnchorName))
-	cmd.Env = append(cmd.Env, cfg.Env...)
-
-	anchor := &Panel{Cmd: cmd, name: cfg.AnchorName}
-	anchor.openStream(func(kv string) { cmd.Env = append(cmd.Env, kv) })
-	if anchor.shmErr != nil {
-		return nil, anchor.shmErr
-	}
-
-	if err := anchor.Start(); err != nil {
-		return nil, fmt.Errorf("starting the panel host: %w", err)
+	if err := p.Start(); err != nil {
+		return nil, nil, fmt.Errorf("starting the panel host: %w", err)
 	}
 
 	h := newHost(cfg.Socket)
-	h.anchor = anchor
 	h.owned = true
+	h.proc = p.Cmd
+	go h.reapInstance()
 
 	if err := h.awaitSocket(); err != nil {
-		anchor.Kill()
-		anchor.Close()
-		return nil, err
+		p.Kill()
+		p.Close()
+		return nil, nil, err
+	}
+	if err := h.adopt(p); err != nil {
+		p.Kill()
+		p.Close()
+		return nil, nil, err
 	}
 	go h.watch()
-	return h, nil
+	return h, p, nil
 }
 
 // Attach returns a host for a kitty instance that is already running and
@@ -200,8 +167,95 @@ func newHost(socket string) *Host {
 		socket: socket,
 		panels: make(map[string]*Panel),
 		done:   make(chan struct{}),
+		exited: make(chan struct{}),
 	}
 }
+
+// adopt turns the instance's own first window into an ordinary hosted panel.
+// It is tagged like a launched one, so nothing after this has to know which
+// window came first.
+//
+// The panel has to lose its Cmd: that process is kitty itself, and signalling
+// it to stop one panel would take every other panel with it. Closing its
+// window is the only correct way to stop it, which is what the hosted path
+// does.
+func (h *Host) adopt(p *Panel) error {
+	id, err := h.firstWindow()
+	if err != nil {
+		return err
+	}
+
+	// Tag first, and only then hand the panel over to the hosted path: an
+	// untagged window cannot be addressed, so a failure here has to leave
+	// the panel killable by its process.
+	tag := newPanelID(p.name)
+	if _, err := h.k.Command("set-user-vars", map[string]any{
+		"match": "id:" + strconv.FormatUint(id, 10),
+		"var":   []string{panelVar + "=" + tag},
+	}); err != nil {
+		return fmt.Errorf("katnip: tagging the host's first panel: %w", err)
+	}
+
+	p.host = h
+	p.Cmd = nil
+	p.windowID = id
+	p.id = tag
+	p.done = make(chan struct{})
+
+	h.mu.Lock()
+	h.panels[p.id] = p
+	h.mu.Unlock()
+	return nil
+}
+
+// firstWindow is the id of the only window a fresh instance has. More than
+// one means we joined an instance that was already running, which is not a
+// host we may take over.
+func (h *Host) firstWindow() (uint64, error) {
+	resp, err := h.k.Command("ls", nil)
+	if err != nil {
+		return 0, err
+	}
+	raw, ok := resp["data"].(string)
+	if !ok {
+		return 0, errors.New("katnip: unexpected ls response")
+	}
+	var oswins []struct {
+		Tabs []struct {
+			Windows []struct {
+				ID uint64 `json:"id"`
+			} `json:"windows"`
+		} `json:"tabs"`
+	}
+	if err := json.Unmarshal([]byte(raw), &oswins); err != nil {
+		return 0, fmt.Errorf("katnip: decoding ls: %w", err)
+	}
+
+	var ids []uint64
+	for _, osw := range oswins {
+		for _, tab := range osw.Tabs {
+			for _, w := range tab.Windows {
+				ids = append(ids, w.ID)
+			}
+		}
+	}
+	if len(ids) != 1 {
+		return 0, fmt.Errorf("katnip: the host instance came up with %d windows, want 1", len(ids))
+	}
+	return ids[0], nil
+}
+
+// reapInstance waits on the kitty process and releases everything in it.
+func (h *Host) reapInstance() {
+	h.proc.Wait()
+	close(h.exited)
+	h.reap(nil, errors.New("katnip: the kitty instance exited"))
+}
+
+// Done is closed once the kitty instance is gone, whether it was killed, it
+// crashed, or its last panel closed. Never closed for an attached host, whose
+// instance is not ours to watch.
+func (h *Host) Done() <-chan struct{} { return h.exited }
 
 // awaitSocket waits for the instance to start listening. kitty binds the
 // socket well after fork, so the first command has to be held back.
@@ -214,27 +268,14 @@ func (h *Host) awaitSocket() error {
 		} else {
 			lastErr = err
 		}
-		if !h.anchorAlive() {
+		select {
+		case <-h.exited:
 			return fmt.Errorf("katnip: the panel host exited before it was reachable: %w", lastErr)
+		case <-time.After(50 * time.Millisecond):
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	return fmt.Errorf("katnip: the panel host did not start listening on %s: %w", h.socket, lastErr)
 }
-
-// anchorAlive probes the instance without reaping it; the caller owns the
-// exit status through Panel.Wait.
-func (h *Host) anchorAlive() bool {
-	if h.anchor == nil || h.anchor.Cmd == nil || h.anchor.Cmd.Process == nil {
-		return false
-	}
-	return h.anchor.Cmd.Process.Signal(syscall.Signal(0)) == nil
-}
-
-// Anchor is the hidden window that holds the instance open. Its stream
-// carries whatever the anchor process writes, and waiting on it waits for the
-// whole instance. Nil for an attached host.
-func (h *Host) Anchor() *Panel { return h.anchor }
 
 // Socket is the instance's control socket.
 func (h *Host) Socket() string { return h.socket }
@@ -446,31 +487,35 @@ func (h *Host) reap(live map[string]bool, cause error) {
 	}
 }
 
-// Close tears down the host. An owned instance is asked to exit and then
-// killed; an attached one is left alone, but the panels this host created in
-// it are closed.
+// Close tears down the host by closing every panel it created. An owned
+// instance exits with its last window; one that lingers is killed. An
+// attached instance is left running.
 func (h *Host) Close() error {
 	var err error
 	h.closeOnce.Do(func() {
 		close(h.done)
 
-		if !h.owned {
-			h.mu.Lock()
-			panels := make([]*Panel, 0, len(h.panels))
-			for _, p := range h.panels {
-				panels = append(panels, p)
-			}
-			h.mu.Unlock()
-			for _, p := range panels {
-				h.closeWindow(p)
+		h.mu.Lock()
+		panels := make([]*Panel, 0, len(h.panels))
+		for _, p := range h.panels {
+			panels = append(panels, p)
+		}
+		h.mu.Unlock()
+		for _, p := range panels {
+			if cerr := h.closeWindow(p); cerr != nil {
+				err = cerr
 			}
 		}
 
 		h.reap(nil, errors.New("katnip: the panel host is gone"))
 
-		if h.anchor != nil {
-			if serr := h.anchor.Stop(); serr != nil {
-				err = serr
+		if h.owned {
+			select {
+			case <-h.exited:
+			case <-time.After(hostExitWait):
+				if h.proc.Process != nil {
+					h.proc.Process.Kill()
+				}
 			}
 		}
 		h.k.Close()
