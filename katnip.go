@@ -47,11 +47,6 @@ func RegisterFunc(name string, panel PanelFunc) {
 }
 
 func runPanel(panel PanelHandler) (int, error) {
-	socketPath := os.Getenv(GetEnvKey("SOCKET"))
-	if socketPath == "" {
-		return -1, fmt.Errorf("Kitty socket path not given")
-	}
-
 	shmPath := os.Getenv(GetEnvKey("SHM_PATH"))
 	var shmIo io.ReadWriter
 	if shmPath != "" {
@@ -75,7 +70,10 @@ func runPanel(panel PanelHandler) (int, error) {
 			io.Writer
 		}{reader, writer}
 	}
-	k := NewKitty(socketPath)
+	// The panel controls itself over its own terminal, so there is nothing
+	// to connect to. The handler points it at a writer that will not
+	// interleave with its own drawing, with [Kitty.SetWriter].
+	k := NewSelfKitty(nil)
 
 	return panel.Run(k, shmIo), nil
 }
