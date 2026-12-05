@@ -1,0 +1,95 @@
+// Copyright (c) 2025 Nekorg All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+//
+// SPDX-License-Identifier: bsd
+
+package shader
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+var effects = fstest.MapFS{
+	"glow.slang":  {Data: []byte("#language slang 2026\nimport strip;\n")},
+	"blur.slang":  {Data: []byte("#language slang 2026\n")},
+	"strip.slang": {Data: []byte("not ours")},
+}
+
+func TestInstallWritesPipeline(t *testing.T) {
+	dir := t.TempDir()
+	ov, err := Install(dir, Pipeline{
+		Files: effects,
+		Groups: []Group{
+			{On: "bar", Step: 16 * time.Millisecond, Shaders: []string{"glow.slang"}, Extra: []string{"animation_curve ease"}},
+			{Shaders: []string{"blur.slang", "glow.slang"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov != "custom_shaders="+filepath.Join(dir, pipelineFile) {
+		t.Fatalf("override = %q", ov)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, pipelineFile))
+	want := "startgroup\nanimation_step 16\nanimation_start user:bar\nanimation_stop never\nanimation_curve ease\nshaders glow.slang\nendgroup\n" +
+		"startgroup\nanimation_step 0\nshaders blur.slang glow.slang\nendgroup\n"
+	if string(got) != want {
+		t.Fatalf("pipeline:\n%s\nwant:\n%s", got, want)
+	}
+	strip, _ := os.ReadFile(filepath.Join(dir, StripModule))
+	if string(strip) != string(stripSource) {
+		t.Fatal("strip.slang is not the embedded decoder")
+	}
+	glow, _ := os.ReadFile(filepath.Join(dir, "glow.slang"))
+	if !strings.HasPrefix(string(glow), "#language slang 2026\nimport strip;\n") || !strings.Contains(string(glow), "// katnip strip ") {
+		t.Fatalf("glow.slang not copied and stamped:\n%s", glow)
+	}
+}
+
+func TestInstallIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	p := Pipeline{Files: effects, Groups: []Group{{Shaders: []string{"glow.slang"}}}}
+	if _, err := Install(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "glow.slang")
+	old := time.Unix(1, 0)
+	os.Chtimes(path, old, old)
+	if _, err := Install(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(path)
+	if !st.ModTime().Equal(old) {
+		t.Fatal("an unchanged file was rewritten")
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".katnip-") {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestInstallRejects(t *testing.T) {
+	cases := map[string]Pipeline{
+		"no groups":      {Files: effects},
+		"empty group":    {Files: effects, Groups: []Group{{}}},
+		"two word event": {Files: effects, Groups: []Group{{On: "a b", Shaders: []string{"glow.slang"}}}},
+		"or in event":    {Files: effects, Groups: []Group{{On: "a|b", Shaders: []string{"glow.slang"}}}},
+		"decoder name":   {Files: effects, Groups: []Group{{Shaders: []string{StripModule}}}},
+		"path":           {Files: effects, Groups: []Group{{Shaders: []string{"../glow.slang"}}}},
+		"not slang":      {Files: effects, Groups: []Group{{Shaders: []string{"glow.glsl"}}}},
+		"missing":        {Files: effects, Groups: []Group{{Shaders: []string{"nope.slang"}}}},
+	}
+	for name, p := range cases {
+		if _, err := Install(t.TempDir(), p); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
