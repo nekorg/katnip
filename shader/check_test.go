@@ -1,0 +1,90 @@
+// Copyright (c) 2025 Nekorg All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+//
+// SPDX-License-Identifier: bsd
+
+package shader
+
+import (
+	"bytes"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func checker(t *testing.T, libs map[string][]byte) *Checker {
+	t.Helper()
+	for _, bin := range []string{"kitty", Slangc()[0]} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("no %s", bin)
+		}
+	}
+	c, err := NewChecker(t.TempDir(), "", libs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+const goodShader = `#language slang 2026
+import kitty_custom_shader_types;
+import strip;
+import lib;
+public float4 fragment_main(float4 color, KittyTextures t, KittyCustomShaderData d) {
+    Strip s = strip_open(t, d);
+    return s.ok ? color * half_of(1.0) : color;
+}
+`
+
+var lib = map[string][]byte{"lib.slang": []byte("#language slang 2026\npublic float half_of(float x) { return x * 0.5; }\n")}
+
+func TestCheckerModule(t *testing.T) {
+	c := checker(t, lib)
+	if err := c.Module("good.slang", []byte(goodShader)); err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(goodShader, "half_of(1.0)", "no_such(1.0)", 1)
+	err := c.Module("bad.slang", []byte(bad))
+	if err == nil || !strings.Contains(err.Error(), "no_such") {
+		t.Fatalf("err = %v, want slangc's message naming the identifier", err)
+	}
+	// kitty fails on warnings too
+	warn := strings.Replace(goodShader, "Strip s =", "int lossy = 1.5; color *= float(lossy); Strip s =", 1)
+	if err := c.Module("warn.slang", []byte(warn)); err == nil {
+		t.Fatal("a warning passed")
+	}
+	if err := c.Module(StripModule, []byte(goodShader)); err == nil {
+		t.Fatal("checked over katnip's own module")
+	}
+}
+
+func TestCheckerReflectSeesUserAttributes(t *testing.T) {
+	c := checker(t, nil)
+	src := `#language slang 2026
+[__AttributeUsage(_AttributeTargets.Var)]
+public struct DefaultAttribute { float v; };
+struct Params { [Default(0.25)] float level; };
+uniform Params p;
+[shader("fragment")]
+float4 entry(float4 pos: SV_Position) : SV_Target { return float4(p.level); }
+`
+	j, err := c.Reflect("r.slang", []byte(src), "entry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(j, []byte(`"Default"`)) || !bytes.Contains(j, []byte("0.25")) {
+		t.Fatalf("no attribute in:\n%s", j)
+	}
+}
+
+func TestCheckerKeyFollowsTheLibraries(t *testing.T) {
+	a, b := checker(t, lib), checker(t, lib)
+	if !bytes.Equal(a.Key(), b.Key()) {
+		t.Fatal("same inputs, different keys")
+	}
+	changed := map[string][]byte{"lib.slang": append([]byte("// v2\n"), lib["lib.slang"]...)}
+	if bytes.Equal(a.Key(), checker(t, changed).Key()) {
+		t.Fatal("a changed library kept the key")
+	}
+}
