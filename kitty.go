@@ -389,6 +389,15 @@ func (k *Kitty) SetFontSize(size int) error {
 	})
 }
 
+// ShaderEvent fires user:<name> at this panel only, which turns on the
+// shader groups listening for it (see the shader package). kitty does not
+// repaint for it, so draw a frame afterwards.
+func (k *Kitty) ShaderEvent(name string) error {
+	return k.Dispatch("action", map[string]any{
+		"action": "shader_event " + name,
+	})
+}
+
 func (k *Kitty) SetOpacity(opacity float64) error {
 	return k.Dispatch("set-background-opacity", map[string]float64{"opacity": opacity})
 }
