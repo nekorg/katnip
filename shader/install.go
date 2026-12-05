@@ -73,6 +73,9 @@ type Pipeline struct {
 	Groups   []Group
 	// Files holds the effect shaders named by the groups.
 	Files fs.FS
+	// Modules are library files in Files that shaders import but no group
+	// runs. Changing one makes kitty recompile every shader.
+	Modules []string
 }
 
 // Install writes p into dir and returns the kitty option that loads it, for
@@ -92,6 +95,20 @@ func Install(dir string, p Pipeline) (string, error) {
 	h := sha256.New()
 	h.Write(stripSource)
 	h.Write(storeSource)
+	modules := map[string][]byte{StripModule: stripSource, StoreModule: storeSource}
+	for _, name := range p.Modules {
+		if reserved(name) || name == StoreCopy || modules[name] != nil {
+			return "", fmt.Errorf("shader: %q is not a usable module file name", name)
+		}
+		src, err := fs.ReadFile(p.Files, name)
+		if err != nil {
+			return "", err
+		}
+		modules[name] = src
+		// the name too, so a rename is a change
+		fmt.Fprintf(h, "%s\x00%d\x00", name, len(src))
+		h.Write(src)
+	}
 	stamp := []byte("\n// katnip modules " + hex.EncodeToString(h.Sum(nil)[:8]) + "\n")
 
 	var pl strings.Builder
@@ -141,7 +158,7 @@ func Install(dir string, p Pipeline) (string, error) {
 			pl.WriteString(x + "\n")
 		}
 		for _, name := range g.Shaders {
-			if name == StripModule || name == StoreModule || filepath.Base(name) != name || !strings.HasSuffix(name, ".slang") {
+			if reserved(name) || modules[name] != nil {
 				return "", fmt.Errorf("shader: %q is not a usable shader file name", name)
 			}
 			if written[name] {
@@ -161,7 +178,7 @@ func Install(dir string, p Pipeline) (string, error) {
 		}
 		pl.WriteString("shaders " + strings.Join(g.Shaders, " ") + "\nendgroup\n")
 	}
-	for name, src := range map[string][]byte{StripModule: stripSource, StoreModule: storeSource} {
+	for name, src := range modules {
 		if err := writeIfChanged(filepath.Join(dir, name), src); err != nil {
 			return "", err
 		}
@@ -175,6 +192,12 @@ func Install(dir string, p Pipeline) (string, error) {
 		return "", err
 	}
 	return "custom_shaders=" + abs, nil
+}
+
+// reserved names are katnip's own files, or no slang file name at all
+func reserved(name string) bool {
+	return name == StripModule || name == StoreModule || name == pipelineFile ||
+		filepath.Base(name) != name || !strings.HasSuffix(name, ".slang")
 }
 
 func namedTexture(s string) bool { return s == "a" || s == "b" || s == "persist" }

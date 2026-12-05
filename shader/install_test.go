@@ -92,6 +92,9 @@ func TestInstallRejects(t *testing.T) {
 		"attach and on":     {Files: effects, Groups: []Group{{Shaders: []string{"glow.slang"}}, {Attach: true, On: "x", Shaders: []string{"glow.slang"}}}},
 		"undeclared output": {Files: effects, Groups: []Group{{Output: "a", Shaders: []string{"glow.slang"}}, {Shaders: []string{"glow.slang"}}}},
 		"last not screen":   {Files: effects, Textures: []string{"a"}, Groups: []Group{{Output: "a", Shaders: []string{"glow.slang"}}}},
+		"module as shader":  {Files: effects, Modules: []string{"blur.slang"}, Groups: []Group{{Shaders: []string{"blur.slang"}}}},
+		"strip as module":   {Files: effects, Modules: []string{StripModule}, Groups: []Group{{Shaders: []string{"glow.slang"}}}},
+		"missing module":    {Files: effects, Modules: []string{"nope.slang"}, Groups: []Group{{Shaders: []string{"glow.slang"}}}},
 	}
 	for name, p := range cases {
 		if _, err := Install(t.TempDir(), p); err == nil {
@@ -127,5 +130,32 @@ func TestInstallWritesStorePipeline(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, StoreCopy)); !strings.HasPrefix(string(b), string(storeCopySource)) {
 		t.Fatal("the copy shader was not supplied")
+	}
+}
+
+func TestInstallWritesModulesAndStampsTheirHash(t *testing.T) {
+	dir := t.TempDir()
+	files := fstest.MapFS{
+		"main.slang": {Data: []byte("#language slang 2026\nimport lib;\n")},
+		"lib.slang":  {Data: []byte("#language slang 2026\n// v1\n")},
+	}
+	p := Pipeline{Files: files, Modules: []string{"lib.slang"}, Groups: []Group{{Shaders: []string{"main.slang"}}}}
+	if _, err := Install(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "lib.slang")); string(b) != string(files["lib.slang"].Data) {
+		t.Fatalf("lib.slang = %q, want it as is", b)
+	}
+	first, _ := os.ReadFile(filepath.Join(dir, "main.slang"))
+	files["lib.slang"] = &fstest.MapFile{Data: []byte("#language slang 2026\n// v2\n")}
+	if _, err := Install(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := os.ReadFile(filepath.Join(dir, "main.slang"))
+	if string(first) == string(second) {
+		t.Fatal("a changed module left the shader's stamp alone, kitty would not recompile")
+	}
+	if pl, _ := os.ReadFile(filepath.Join(dir, pipelineFile)); strings.Contains(string(pl), "lib.slang") {
+		t.Fatalf("a module went into the pipeline:\n%s", pl)
 	}
 }
