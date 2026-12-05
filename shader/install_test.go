@@ -78,18 +78,47 @@ func TestInstallIsIdempotent(t *testing.T) {
 
 func TestInstallRejects(t *testing.T) {
 	cases := map[string]Pipeline{
-		"no groups":      {Files: effects},
-		"empty group":    {Files: effects, Groups: []Group{{}}},
-		"two word event": {Files: effects, Groups: []Group{{On: "a b", Shaders: []string{"glow.slang"}}}},
-		"or in event":    {Files: effects, Groups: []Group{{On: "a|b", Shaders: []string{"glow.slang"}}}},
-		"decoder name":   {Files: effects, Groups: []Group{{Shaders: []string{StripModule}}}},
-		"path":           {Files: effects, Groups: []Group{{Shaders: []string{"../glow.slang"}}}},
-		"not slang":      {Files: effects, Groups: []Group{{Shaders: []string{"glow.glsl"}}}},
-		"missing":        {Files: effects, Groups: []Group{{Shaders: []string{"nope.slang"}}}},
+		"no groups":         {Files: effects},
+		"empty group":       {Files: effects, Groups: []Group{{}}},
+		"two word event":    {Files: effects, Groups: []Group{{On: "a b", Shaders: []string{"glow.slang"}}}},
+		"or in event":       {Files: effects, Groups: []Group{{On: "a|b", Shaders: []string{"glow.slang"}}}},
+		"decoder name":      {Files: effects, Groups: []Group{{Shaders: []string{StripModule}}}},
+		"path":              {Files: effects, Groups: []Group{{Shaders: []string{"../glow.slang"}}}},
+		"not slang":         {Files: effects, Groups: []Group{{Shaders: []string{"glow.glsl"}}}},
+		"missing":           {Files: effects, Groups: []Group{{Shaders: []string{"nope.slang"}}}},
+		"bad texture":       {Files: effects, Textures: []string{"c"}, Groups: []Group{{Shaders: []string{"glow.slang"}}}},
+		"attach first":      {Files: effects, Groups: []Group{{Attach: true, Shaders: []string{"glow.slang"}}}},
+		"attach and on":     {Files: effects, Groups: []Group{{Shaders: []string{"glow.slang"}}, {Attach: true, On: "x", Shaders: []string{"glow.slang"}}}},
+		"undeclared output": {Files: effects, Groups: []Group{{Output: "a", Shaders: []string{"glow.slang"}}, {Shaders: []string{"glow.slang"}}}},
+		"last not screen":   {Files: effects, Textures: []string{"a"}, Groups: []Group{{Output: "a", Shaders: []string{"glow.slang"}}}},
 	}
 	for name, p := range cases {
 		if _, err := Install(t.TempDir(), p); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+func TestInstallWritesTexturePipeline(t *testing.T) {
+	dir := t.TempDir()
+	_, err := Install(dir, Pipeline{
+		Files:    effects,
+		Textures: []string{"a", "persist"},
+		Groups: []Group{
+			{On: "fx", Output: "a", Shaders: []string{"glow.slang"}},
+			{Attach: true, Output: "persist", Shaders: []string{"blur.slang"}},
+			{Attach: true, Shaders: []string{"blur.slang"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, pipelineFile))
+	want := "textures a persist\n" +
+		"startgroup\nanimation_step 0\nanimation_start user:fx\nanimation_stop never\noutput_texture a\nshaders glow.slang\nendgroup\n" +
+		"startgroup\nattach\noutput_texture persist\nshaders blur.slang\nendgroup\n" +
+		"startgroup\nattach\nshaders blur.slang\nendgroup\n"
+	if string(got) != want {
+		t.Fatalf("pipeline:\n%s\nwant:\n%s", got, want)
 	}
 }

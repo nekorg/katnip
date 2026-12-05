@@ -42,13 +42,21 @@ type Group struct {
 	Step time.Duration
 	// Shaders are file names in Pipeline.Files, run in order.
 	Shaders []string
+	// Attach runs the group whenever the one before it runs, for the later
+	// passes of a multi pass effect. It takes no On.
+	Attach bool
+	// Output is the named texture the group writes, "" for the screen. The
+	// last group has to write the screen.
+	Output string
 	// Extra are pipeline directives written into the group as they are.
 	Extra []string
 }
 
 // Pipeline is what kitty's custom_shaders points at.
 type Pipeline struct {
-	Groups []Group
+	// Textures are the named textures the groups use: a, b, persist.
+	Textures []string
+	Groups   []Group
 	// Files holds the effect shaders named by the groups.
 	Files fs.FS
 }
@@ -71,20 +79,47 @@ func Install(dir string, p Pipeline) (string, error) {
 	stamp := []byte("\n// katnip strip " + hex.EncodeToString(sum[:8]) + "\n")
 
 	var pl strings.Builder
+	declared := map[string]bool{}
+	if len(p.Textures) > 0 {
+		for _, tex := range p.Textures {
+			if !namedTexture(tex) {
+				return "", fmt.Errorf("shader: %q is not a named texture (a, b, persist)", tex)
+			}
+			declared[tex] = true
+		}
+		pl.WriteString("textures " + strings.Join(p.Textures, " ") + "\n")
+	}
 	written := map[string]bool{}
 	for i, g := range p.Groups {
-		if len(g.Shaders) == 0 {
+		last := i == len(p.Groups)-1
+		switch {
+		case len(g.Shaders) == 0:
 			return "", fmt.Errorf("shader: group %d has no shaders", i)
-		}
-		if strings.ContainsAny(g.On, " \t\n|") {
+		case strings.ContainsAny(g.On, " \t\n|"):
 			return "", fmt.Errorf("shader: event %q has to be one word", g.On)
+		case g.Attach && i == 0:
+			return "", errors.New("shader: the first group has nothing to attach to")
+		case g.Attach && g.On != "":
+			return "", fmt.Errorf("shader: group %d is attached, it cannot have its own event", i)
+		case g.Output != "" && !declared[g.Output]:
+			return "", fmt.Errorf("shader: group %d writes %q, which is not in Textures", i, g.Output)
+		case g.Output != "" && last:
+			return "", errors.New("shader: the last group has to write the screen")
 		}
 		pl.WriteString("startgroup\n")
-		fmt.Fprintf(&pl, "animation_step %d\n", g.Step.Milliseconds())
+		if g.Attach {
+			// an attached group copies the animation of the one before it
+			pl.WriteString("attach\n")
+		} else {
+			fmt.Fprintf(&pl, "animation_step %d\n", g.Step.Milliseconds())
+		}
 		if g.On != "" {
 			// start plus never is the only combination that is safe to send
 			// again: a toggle would turn it off, a start alone times out
 			fmt.Fprintf(&pl, "animation_start user:%s\nanimation_stop never\n", g.On)
+		}
+		if g.Output != "" {
+			pl.WriteString("output_texture " + g.Output + "\n")
 		}
 		for _, x := range g.Extra {
 			pl.WriteString(x + "\n")
@@ -120,6 +155,8 @@ func Install(dir string, p Pipeline) (string, error) {
 	}
 	return "custom_shaders=" + abs, nil
 }
+
+func namedTexture(s string) bool { return s == "a" || s == "b" || s == "persist" }
 
 // writeIfChanged swaps the file in whole, a running instance reloading its
 // config must never see half of it.
