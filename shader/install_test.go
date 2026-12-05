@@ -47,7 +47,7 @@ func TestInstallWritesPipeline(t *testing.T) {
 		t.Fatal("strip.slang is not the embedded decoder")
 	}
 	glow, _ := os.ReadFile(filepath.Join(dir, "glow.slang"))
-	if !strings.HasPrefix(string(glow), "#language slang 2026\nimport strip;\n") || !strings.Contains(string(glow), "// katnip strip ") {
+	if !strings.HasPrefix(string(glow), "#language slang 2026\nimport strip;\n") || !strings.Contains(string(glow), "// katnip modules ") {
 		t.Fatalf("glow.slang not copied and stamped:\n%s", glow)
 	}
 }
@@ -86,6 +86,7 @@ func TestInstallRejects(t *testing.T) {
 		"path":              {Files: effects, Groups: []Group{{Shaders: []string{"../glow.slang"}}}},
 		"not slang":         {Files: effects, Groups: []Group{{Shaders: []string{"glow.glsl"}}}},
 		"missing":           {Files: effects, Groups: []Group{{Shaders: []string{"nope.slang"}}}},
+		"store name":        {Files: effects, Groups: []Group{{Shaders: []string{StoreModule}}}},
 		"bad texture":       {Files: effects, Textures: []string{"c"}, Groups: []Group{{Shaders: []string{"glow.slang"}}}},
 		"attach first":      {Files: effects, Groups: []Group{{Attach: true, Shaders: []string{"glow.slang"}}}},
 		"attach and on":     {Files: effects, Groups: []Group{{Shaders: []string{"glow.slang"}}, {Attach: true, On: "x", Shaders: []string{"glow.slang"}}}},
@@ -99,14 +100,14 @@ func TestInstallRejects(t *testing.T) {
 	}
 }
 
-func TestInstallWritesTexturePipeline(t *testing.T) {
+func TestInstallWritesStorePipeline(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Install(dir, Pipeline{
 		Files:    effects,
 		Textures: []string{"a", "persist"},
 		Groups: []Group{
 			{On: "fx", Output: "a", Shaders: []string{"glow.slang"}},
-			{Attach: true, Output: "persist", Shaders: []string{"blur.slang"}},
+			{Attach: true, Output: "persist", Shaders: []string{StoreCopy}},
 			{Attach: true, Shaders: []string{"blur.slang"}},
 		},
 	})
@@ -116,9 +117,15 @@ func TestInstallWritesTexturePipeline(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, pipelineFile))
 	want := "textures a persist\n" +
 		"startgroup\nanimation_step 0\nanimation_start user:fx\nanimation_stop never\noutput_texture a\nshaders glow.slang\nendgroup\n" +
-		"startgroup\nattach\noutput_texture persist\nshaders blur.slang\nendgroup\n" +
+		"startgroup\nattach\noutput_texture persist\nshaders " + StoreCopy + "\nendgroup\n" +
 		"startgroup\nattach\nshaders blur.slang\nendgroup\n"
 	if string(got) != want {
 		t.Fatalf("pipeline:\n%s\nwant:\n%s", got, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, StoreModule)); string(b) != string(storeSource) {
+		t.Fatal("store.slang is not the embedded library")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, StoreCopy)); !strings.HasPrefix(string(b), string(storeCopySource)) {
+		t.Fatal("the copy shader was not supplied")
 	}
 }

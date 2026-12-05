@@ -26,9 +26,23 @@ import (
 //go:embed strip.slang
 var stripSource []byte
 
+//go:embed store.slang
+var storeSource []byte
+
+//go:embed store_copy.slang
+var storeCopySource []byte
+
 // StripModule is the file name of the decoder Install puts next to the effect
 // shaders, so they can "import strip;".
 const StripModule = "strip.slang"
+
+// StoreModule is the persist store library, "import store;", see Store.
+const StoreModule = "store.slang"
+
+// StoreCopy is the shader for the group that copies the store's update pass
+// from texture a into persist. Name it in a group's Shaders, Install supplies
+// it.
+const StoreCopy = "katnip_store_copy.slang"
 
 const pipelineFile = "katnip.pipeline"
 
@@ -75,8 +89,10 @@ func Install(dir string, p Pipeline) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(stripSource)
-	stamp := []byte("\n// katnip strip " + hex.EncodeToString(sum[:8]) + "\n")
+	h := sha256.New()
+	h.Write(stripSource)
+	h.Write(storeSource)
+	stamp := []byte("\n// katnip modules " + hex.EncodeToString(h.Sum(nil)[:8]) + "\n")
 
 	var pl strings.Builder
 	declared := map[string]bool{}
@@ -125,14 +141,17 @@ func Install(dir string, p Pipeline) (string, error) {
 			pl.WriteString(x + "\n")
 		}
 		for _, name := range g.Shaders {
-			if name == StripModule || filepath.Base(name) != name || !strings.HasSuffix(name, ".slang") {
+			if name == StripModule || name == StoreModule || filepath.Base(name) != name || !strings.HasSuffix(name, ".slang") {
 				return "", fmt.Errorf("shader: %q is not a usable shader file name", name)
 			}
 			if written[name] {
 				continue
 			}
-			src, err := fs.ReadFile(p.Files, name)
-			if err != nil {
+			var src []byte
+			var err error
+			if name == StoreCopy {
+				src = storeCopySource
+			} else if src, err = fs.ReadFile(p.Files, name); err != nil {
 				return "", err
 			}
 			if err := writeIfChanged(filepath.Join(dir, name), append(src, stamp...)); err != nil {
@@ -142,8 +161,10 @@ func Install(dir string, p Pipeline) (string, error) {
 		}
 		pl.WriteString("shaders " + strings.Join(g.Shaders, " ") + "\nendgroup\n")
 	}
-	if err := writeIfChanged(filepath.Join(dir, StripModule), stripSource); err != nil {
-		return "", err
+	for name, src := range map[string][]byte{StripModule: stripSource, StoreModule: storeSource} {
+		if err := writeIfChanged(filepath.Join(dir, name), src); err != nil {
+			return "", err
+		}
 	}
 	path := filepath.Join(dir, pipelineFile)
 	if err := writeIfChanged(path, []byte(pl.String())); err != nil {
