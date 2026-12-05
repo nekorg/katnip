@@ -27,6 +27,8 @@ import (
 type Checker struct {
 	dir    string
 	slangc []string
+	// kitty links pipelines at this glsl profile, glsl_150 for instance
+	profile string
 	// what the checks depend on besides the file checked, see Key
 	key []byte
 }
@@ -43,38 +45,39 @@ func Slangc() []string {
 }
 
 // KittyTypes is the source of the kitty_custom_shader_types module of the
-// kitty run as kittyCmd ("" for "kitty"). kitty compiles it in front of
-// every pipeline.
-func KittyTypes(kittyCmd string) ([]byte, error) {
+// kitty run as kittyCmd ("" for "kitty"), which kitty compiles in front of
+// every pipeline, and the glsl profile it links pipelines at.
+func KittyTypes(kittyCmd string) (types []byte, profile string, err error) {
 	if kittyCmd == "" {
 		kittyCmd = "kitty"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, kittyCmd, "+runpy",
-		"import sys; from kitty.shaders.slang import custom_shader; sys.stdout.buffer.write(custom_shader()[2])")
+	cmd := exec.CommandContext(ctx, kittyCmd, "+runpy", "import sys; from kitty.shaders.slang import custom_shader, glsl_version; "+
+		"sys.stdout.buffer.write(b'glsl_%d\\n' % glsl_version + custom_shader()[2])")
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("shader: reading kitty's shader types: %v: %s", err, strings.TrimSpace(errb.String()))
+		return nil, "", fmt.Errorf("shader: reading kitty's shader types: %v: %s", err, strings.TrimSpace(errb.String()))
 	}
-	if out.Len() == 0 {
-		return nil, errors.New("shader: kitty has no shader types")
+	profile, rest, _ := strings.Cut(out.String(), "\n")
+	if !strings.HasPrefix(profile, "glsl_") || rest == "" {
+		return nil, "", errors.New("shader: kitty has no shader types")
 	}
-	return out.Bytes(), nil
+	return []byte(rest), profile, nil
 }
 
 // NewChecker sets up dir with kitty's types module and katnip's libraries.
 // libs are more library files the checked shaders import.
 func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) {
-	types, err := KittyTypes(kittyCmd)
+	types, profile, err := KittyTypes(kittyCmd)
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	c := &Checker{dir: dir, slangc: Slangc()}
+	c := &Checker{dir: dir, slangc: Slangc(), profile: profile}
 	ver, err := c.exec(nil, "-version")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNoSlangc, err)
@@ -95,7 +98,7 @@ func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) 
 		filepath.Join(dir, "kitty-custom-shader-types.slang-module"), "--", "-"); err != nil {
 		return nil, fmt.Errorf("shader: kitty's shader types do not compile: %v", err)
 	}
-	c.key = keyOf(ver, types, all)
+	c.key = keyOf(ver+"\x00"+profile, types, all)
 	return c, nil
 }
 
@@ -120,10 +123,23 @@ func (c *Checker) Module(name string, src []byte) error {
 	return err
 }
 
-// Reflect compiles name with entry as a fragment shader and returns slangc's
-// reflection JSON. User attributes on the parameters show up in it, which
-// makes it a parser for declarations written as plain slang.
+// Link compiles name with entry as a fragment shader down to glsl at
+// kitty's profile, the last step kitty takes. Module alone passes code the
+// profile has no room for, bit casts on glsl_150 for instance, and kitty
+// then fails the whole pipeline at link time.
+func (c *Checker) Link(name string, src []byte, entry string) error {
+	_, err := c.link(name, src, entry, false)
+	return err
+}
+
+// Reflect is Link that returns slangc's reflection JSON. User attributes on
+// the parameters show up in it, which makes it a parser for declarations
+// written as plain slang.
 func (c *Checker) Reflect(name string, src []byte, entry string) ([]byte, error) {
+	return c.link(name, src, entry, true)
+}
+
+func (c *Checker) link(name string, src []byte, entry string, reflect bool) ([]byte, error) {
 	if reserved(name) {
 		return nil, fmt.Errorf("shader: %q is not a usable shader file name", name)
 	}
@@ -133,10 +149,17 @@ func (c *Checker) Reflect(name string, src []byte, entry string) ([]byte, error)
 	}
 	base := filepath.Join(c.dir, strings.TrimSuffix(name, ".slang"))
 	defer os.Remove(base + ".glsl")
-	defer os.Remove(base + ".json")
-	if _, err := c.run(nil, "-target", "glsl", "-entry", entry, "-stage", "fragment",
-		"-o", base+".glsl", "-reflection-json", base+".json", path); err != nil {
+	args := []string{"-line-directive-mode", "none", "-target", "glsl", "-profile", c.profile,
+		"-entry", entry, "-stage", "fragment", "-o", base + ".glsl"}
+	if reflect {
+		defer os.Remove(base + ".json")
+		args = append(args, "-reflection-json", base+".json")
+	}
+	if _, err := c.run(nil, append(args, path)...); err != nil {
 		return nil, err
+	}
+	if !reflect {
+		return nil, nil
 	}
 	return os.ReadFile(base + ".json")
 }

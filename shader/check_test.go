@@ -78,6 +78,29 @@ float4 entry(float4 pos: SV_Position) : SV_Target { return float4(p.level); }
 	}
 }
 
+func TestCheckerLinkCatchesWhatTheProfileLacks(t *testing.T) {
+	c := checker(t, nil)
+	if c.profile != "glsl_150" {
+		t.Skipf("kitty links at %s", c.profile)
+	}
+	src := `#language slang 2026
+uniform uint u;
+[shader("fragment")]
+float4 entry(float4 pos: SV_Position) : SV_Target { return float4(CAST); }
+`
+	if err := c.Link("ok.slang", []byte(strings.Replace(src, "CAST", "float(u)", 1)), "entry"); err != nil {
+		t.Fatal(err)
+	}
+	bits := []byte(strings.Replace(src, "CAST", "asfloat(u)", 1))
+	if err := c.Module("bits.slang", bits); err != nil {
+		t.Fatalf("module: %v", err)
+	}
+	// glsl_150 has no bit casts, kitty fails the pipeline on them at link time
+	if err := c.Link("bits.slang", bits, "entry"); err == nil || !strings.Contains(err.Error(), "profile") {
+		t.Fatalf("err = %v, want the profile upgrade", err)
+	}
+}
+
 func TestCheckerKeyFollowsTheLibraries(t *testing.T) {
 	a, b := checker(t, lib), checker(t, lib)
 	if !bytes.Equal(a.Key(), b.Key()) {
