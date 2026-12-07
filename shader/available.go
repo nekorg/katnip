@@ -21,6 +21,11 @@ import (
 // MinKitty is the first kitty with custom shaders.
 var MinKitty = [3]int{0, 49, 0}
 
+// PersistKitty is the first kitty that sizes persist to each OS window.
+// Older ones give every OS window a persist the size of the largest one,
+// which a Store on a small panel pays for in full.
+var PersistKitty = [3]int{0, 51, 2}
+
 var (
 	// ErrNoSlangc means kitty would not find a working slang compiler.
 	ErrNoSlangc = errors.New("slangc not found")
@@ -28,23 +33,41 @@ var (
 	ErrOldKitty = errors.New("kitty is too old for custom shaders")
 )
 
+// Kitty is what Probe found out about a kitty.
+type Kitty struct {
+	Version [3]int
+}
+
+// PersistPerWindow reports whether persist is sized to each OS window, see
+// PersistKitty.
+func (k Kitty) PersistPerWindow() bool { return !older(k.Version, PersistKitty) }
+
 // Available reports whether kitty, run as kittyCmd ("" for "kitty"), can
 // load custom shaders. Check before setting custom_shaders: when it can't,
 // kitty covers the panel with an error window instead of drawing it.
 func Available(kittyCmd string) error {
+	_, err := Probe(kittyCmd)
+	return err
+}
+
+// Probe is Available that also says which kitty it found. The version is
+// set whenever it could be read, errors or not.
+func Probe(kittyCmd string) (Kitty, error) {
+	var k Kitty
 	if kittyCmd == "" {
 		kittyCmd = "kitty"
 	}
 	out, err := run(kittyCmd, "--version")
 	if err != nil {
-		return fmt.Errorf("running %s --version: %w", kittyCmd, err)
+		return k, fmt.Errorf("running %s --version: %w", kittyCmd, err)
 	}
 	v, ok := kittyVersion(out)
 	if !ok {
-		return fmt.Errorf("cannot read a version out of %q", strings.TrimSpace(out))
+		return k, fmt.Errorf("cannot read a version out of %q", strings.TrimSpace(out))
 	}
+	k.Version = v
 	if older(v, MinKitty) {
-		return fmt.Errorf("%w: %d.%d.%d, need %d.%d.%d", ErrOldKitty, v[0], v[1], v[2], MinKitty[0], MinKitty[1], MinKitty[2])
+		return k, fmt.Errorf("%w: %d.%d.%d, need %d.%d.%d", ErrOldKitty, v[0], v[1], v[2], MinKitty[0], MinKitty[1], MinKitty[2])
 	}
 	// same lookup as kitty: $SLANGC split like a shell would, else slangc
 	cmd := splitShell(os.Getenv("SLANGC"))
@@ -52,13 +75,13 @@ func Available(kittyCmd string) error {
 		cmd = []string{"slangc"}
 	}
 	if _, err := exec.LookPath(cmd[0]); err != nil {
-		return fmt.Errorf("%w: %s", ErrNoSlangc, cmd[0])
+		return k, fmt.Errorf("%w: %s", ErrNoSlangc, cmd[0])
 	}
 	// kitty runs this on every pipeline load, a broken install fails here too
 	if _, err := run(cmd[0], append(cmd[1:], "-version")...); err != nil {
-		return fmt.Errorf("%w: %s -version: %v", ErrNoSlangc, cmd[0], err)
+		return k, fmt.Errorf("%w: %s -version: %v", ErrNoSlangc, cmd[0], err)
 	}
-	return nil
+	return k, nil
 }
 
 func run(name string, args ...string) (string, error) {

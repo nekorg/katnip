@@ -60,6 +60,34 @@ func TestAvailable(t *testing.T) {
 	}
 }
 
+func TestProbe(t *testing.T) {
+	dir := t.TempDir()
+	fake(t, dir, "slangc", "2026.1", 0)
+	t.Setenv("PATH", dir)
+	t.Setenv("SLANGC", "")
+	cases := []struct {
+		out     string
+		version [3]int
+		perWin  bool
+		old     bool
+	}{
+		{"kitty 0.42.2 created by Kovid Goyal", [3]int{0, 42, 2}, false, true},
+		{"kitty 0.51.1 created by Kovid Goyal", [3]int{0, 51, 1}, false, false},
+		{"kitty 0.51.2 created by Kovid Goyal", [3]int{0, 51, 2}, true, false},
+		{"kitty 0.52.0 created by Kovid Goyal", [3]int{0, 52, 0}, true, false},
+		{"kitty 1.0.0 created by Kovid Goyal", [3]int{1, 0, 0}, true, false},
+	}
+	for i, tc := range cases {
+		k, err := Probe(fake(t, dir, "kitty"+string(rune('a'+i)), tc.out, 0))
+		if tc.old != errors.Is(err, ErrOldKitty) || (!tc.old && err != nil) {
+			t.Errorf("%s: %v", tc.out, err)
+		}
+		if k.Version != tc.version || k.PersistPerWindow() != tc.perWin {
+			t.Errorf("%s: got %v per window %v", tc.out, k.Version, k.PersistPerWindow())
+		}
+	}
+}
+
 func TestSplitShell(t *testing.T) {
 	cases := map[string][]string{
 		"":                          nil,

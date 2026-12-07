@@ -26,8 +26,9 @@ import (
 //	         then SlotTexels   slots, 16 bit state the shaders own
 //	         then the pages    bulk, PageTexels texels a page
 //
-// kitty never says which frames it drew, and wipes persist when it grows its
-// textures, so delivery is versioned and repeated:
+// kitty never says which frames it drew, persist starts out transparent and
+// kittys before PersistKitty wipe it when they grow their textures, so
+// delivery is versioned and repeated:
 //   - a page that changed gets a new version, shaders only trust a page whose
 //     loaded version matches the list in the strip
 //   - each page is shown long enough for kitty to draw it twice
@@ -142,6 +143,9 @@ func (s *Store) layout(l StoreLayout) error {
 
 // Relayout changes the layout and the generation. Shaders drop everything the
 // old generation left in persist, the bytes that still fit are sent again.
+// Call it on every change of the content area, width too: from PersistKitty
+// on, kitty keeps persist across resizes, so data texels would sit where the
+// old width put them.
 func (s *Store) Relayout(l StoreLayout) error {
 	// layout checks everything before it touches the store
 	if err := s.layout(l); err != nil {
@@ -208,7 +212,8 @@ func (s *Store) Write(off int, b []byte) error {
 func (s *Store) Bytes() []byte { return s.bulk }
 
 // Resend queues every page again, for when persist is known to be gone: a new
-// panel, a new output, anything that grows kitty's textures.
+// panel, a new output, anything that grows kitty's textures before
+// PersistKitty.
 func (s *Store) Resend() {
 	for i := range s.pages {
 		s.enqueue(i)
