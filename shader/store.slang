@@ -24,7 +24,7 @@ public static const uint STORE_SLOT = 4u;    // index is the slot
 public static const uint STORE_BULK = 5u;    // index is the bulk texel
 public static const uint STORE_SPARE = 6u;   // data texels past the last page
 
-static const uint FIXED = 9u;
+static const uint FIXED = 10u;
 static const uint3 MARK = uint3(75u, 83u, 0u);
 
 public struct Store {
@@ -104,12 +104,12 @@ store_open_at(KittyTextures t, KittyCustomShaderData d, uint base) {
     if (!st.s.ok || st.s.field_px * 3u < base + FIXED)
         return st;
     st.gen = strip_u8(st.s, t, d, base);
-    st.height = strip_u8(st.s, t, d, base + 1u);
-    st.page_texels = max(1u, strip_u16(st.s, t, d, base + 2u));
-    st.slot_texels = strip_u16(st.s, t, d, base + 4u);
-    st.pages = strip_u8(st.s, t, d, base + 6u);
-    st.page = strip_u8(st.s, t, d, base + 7u);
-    st.page_ver = strip_u8(st.s, t, d, base + 8u);
+    st.height = strip_u16(st.s, t, d, base + 1u);
+    st.page_texels = max(1u, strip_u16(st.s, t, d, base + 3u));
+    st.slot_texels = strip_u16(st.s, t, d, base + 5u);
+    st.pages = strip_u8(st.s, t, d, base + 7u);
+    st.page = strip_u8(st.s, t, d, base + 8u);
+    st.page_ver = strip_u8(st.s, t, d, base + 9u);
     st.image_rows = (st.height + 1u) / 2u;
     st.data_rows = st.height / 2u;
     float2 vp = float2(d.viewport_size_pixels);

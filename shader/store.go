@@ -38,13 +38,13 @@ import (
 // Fields, which the store owns from byte 0 of the strip's fields:
 //
 //	0       generation
-//	1       height
-//	2..3    page texels
-//	4..5    slot texels
-//	6       pages
-//	7       page in this frame, 255 for none
-//	8       its version
-//	9...    version of every page
+//	1..2    height
+//	3..4    page texels
+//	5..6    slot texels
+//	7       pages
+//	8       page in this frame, 255 for none
+//	9       its version
+//	10...   version of every page
 //
 // The page in the frame is the first PageTexels pixels of the strip's data.
 type Store struct {
@@ -86,7 +86,7 @@ type StoreLayout struct {
 
 const (
 	// storeFixedFields is the part of the fields before the version list.
-	storeFixedFields = 9
+	storeFixedFields = 10
 	// MaxStorePages is as many pages as the field bytes have room for.
 	MaxStorePages = MaxFieldBytes - storeFixedFields
 	// BackgroundEvery is how often SetBackground sends a page again.
@@ -112,8 +112,8 @@ func (s *Store) layout(l StoreLayout) error {
 	switch {
 	case l.Width < 1 || l.Width > MaxWidth:
 		return fmt.Errorf("shader: store width %d out of range", l.Width)
-	case l.Height < 2 || l.Height > 255:
-		return fmt.Errorf("shader: store height %d out of range, 2 to 255", l.Height)
+	case l.Height < 2 || l.Height > 0xffff:
+		return fmt.Errorf("shader: store height %d out of range, 2 to 65535", l.Height)
 	case l.PageTexels < 0 || l.PageTexels > 0xffff:
 		return fmt.Errorf("shader: %d texel pages", l.PageTexels)
 	case l.SlotTexels < 0 || l.SlotTexels > 0xffff:
@@ -285,14 +285,14 @@ func (s *Store) Encode(now time.Time, fields, data []byte) error {
 	}
 	s.pick(now)
 	fields[0] = s.gen
-	fields[1] = byte(s.l.Height)
-	PutU16(fields[2:], uint16(s.l.PageTexels))
-	PutU16(fields[4:], uint16(s.l.SlotTexels))
-	fields[6] = byte(s.pages)
-	fields[7], fields[8] = noPage, 0
+	PutU16(fields[1:], uint16(s.l.Height))
+	PutU16(fields[3:], uint16(s.l.PageTexels))
+	PutU16(fields[5:], uint16(s.l.SlotTexels))
+	fields[7] = byte(s.pages)
+	fields[8], fields[9] = noPage, 0
 	page := data[:s.PageBytes()]
 	if s.cur >= 0 {
-		fields[7], fields[8] = byte(s.cur), s.curVer
+		fields[8], fields[9] = byte(s.cur), s.curVer
 		copy(page, s.bulk[s.cur*len(page):])
 	} else {
 		clear(page)

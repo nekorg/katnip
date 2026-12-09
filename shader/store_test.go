@@ -30,10 +30,10 @@ func encode(t *testing.T, s *Store, now time.Time) frame {
 }
 
 func (f frame) page() int {
-	if f.fields[7] == noPage {
+	if f.fields[8] == noPage {
 		return -1
 	}
-	return int(f.fields[7])
+	return int(f.fields[8])
 }
 
 // drain shows every queued page once, one hold apart, and returns the time
@@ -60,7 +60,7 @@ func TestStoreLayout(t *testing.T) {
 	if want := (10*1917 - 1 - 64) / 1201; s.Pages() != want {
 		t.Fatalf("pages = %d, want %d", s.Pages(), want)
 	}
-	if s.BulkBytes() != s.Pages()*1200*3 || s.PageBytes() != 3600 || s.FieldBytes() != 9+s.Pages() {
+	if s.BulkBytes() != s.Pages()*1200*3 || s.PageBytes() != 3600 || s.FieldBytes() != storeFixedFields+s.Pages() {
 		t.Fatalf("bulk %d page %d fields %d", s.BulkBytes(), s.PageBytes(), s.FieldBytes())
 	}
 	// small pages run into the field bytes before they run out of texels
@@ -78,7 +78,7 @@ func TestStoreWithSlotsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Pages() != 0 || s.PageBytes() != 0 || s.BulkBytes() != 0 || s.FieldBytes() != 9 {
+	if s.Pages() != 0 || s.PageBytes() != 0 || s.BulkBytes() != 0 || s.FieldBytes() != storeFixedFields {
 		t.Fatalf("pages %d page %d bulk %d fields %d", s.Pages(), s.PageBytes(), s.BulkBytes(), s.FieldBytes())
 	}
 	s.SetBackground(true)
@@ -89,8 +89,20 @@ func TestStoreWithSlotsAlone(t *testing.T) {
 	if err := s.Encode(time.Unix(100, 0), fields, nil); err != nil {
 		t.Fatal(err)
 	}
-	if fields[6] != 0 || fields[7] != noPage || (int(fields[4])<<8|int(fields[5])) != 500 {
+	if fields[7] != 0 || fields[8] != noPage || (int(fields[5])<<8|int(fields[6])) != 500 {
 		t.Fatalf("fields % x", fields)
+	}
+	// tall panel (> 255 px) encodes height as u16
+	tall, err := NewStore(StoreLayout{Width: 400, Height: 600, SlotTexels: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tf := make([]byte, tall.FieldBytes())
+	if err := tall.Encode(time.Unix(100, 0), tf, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := int(tf[1])<<8 | int(tf[2]); got != 600 {
+		t.Fatalf("tall height = %d, want 600", got)
 	}
 }
 
@@ -98,7 +110,7 @@ func TestStoreLayoutRejects(t *testing.T) {
 	for name, l := range map[string]StoreLayout{
 		"no width":       {Height: 21, PageTexels: 10},
 		"one row":        {Width: 100, Height: 1, PageTexels: 10},
-		"too tall":       {Width: 100, Height: 256, PageTexels: 10},
+		"too tall":       {Width: 100, Height: 65536, PageTexels: 10},
 		"negative page":  {Width: 100, Height: 21, PageTexels: -1},
 		"page too wide":  {Width: 100, Height: 21, PageTexels: 95},
 		"slots too many": {Width: 100, Height: 21, PageTexels: 10, SlotTexels: 1000},
@@ -164,7 +176,7 @@ func TestStoreFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := encode(t, s, now)
-	want := []byte{0, 21, 1200 >> 8, 1200 & 0xff, 0, 64, byte(s.Pages()), 2, 2}
+	want := []byte{0, 0, 21, 1200 >> 8, 1200 & 0xff, 0, 64, byte(s.Pages()), 2, 2}
 	if !bytes.Equal(f.fields[:storeFixedFields], want) {
 		t.Fatalf("fixed fields % x, want % x", f.fields[:storeFixedFields], want)
 	}
@@ -219,8 +231,8 @@ func TestStoreChangeDuringHoldShowsTheNewBytesForAFullHold(t *testing.T) {
 		t.Fatal("a change on screen does not ask for a frame right away")
 	}
 	f := encode(t, s, now.Add(15*time.Millisecond))
-	if f.page() != 0 || f.fields[8] != s.ver[0] || f.data[0] != 2 {
-		t.Fatalf("page %d version %d byte %d", f.page(), f.fields[8], f.data[0])
+	if f.page() != 0 || f.fields[9] != s.ver[0] || f.data[0] != 2 {
+		t.Fatalf("page %d version %d byte %d", f.page(), f.fields[9], f.data[0])
 	}
 	if p := encode(t, s, now.Add(30*time.Millisecond)).page(); p != 0 {
 		t.Fatal("the hold did not restart with the new bytes")
