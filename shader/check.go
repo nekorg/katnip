@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -108,21 +110,79 @@ func KittyTypes(kittyCmd string) (types []byte, targets []Target, err error) {
 	return []byte(rest), targets, nil
 }
 
+// BinStamp returns a stat fingerprint for executable cmd (resolved path, size,
+// and mtime), for fast cache invalidation across runs.
+func BinStamp(cmd string) (string, error) {
+	p, err := exec.LookPath(cmd)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s\x00%d\x00%d", p, fi.Size(), fi.ModTime().UnixNano()), nil
+}
+
+// LibKey hashes katnip's embedded shader library sources.
+func LibKey() string {
+	h := sha256.New()
+	for _, b := range [][]byte{stripSource, storeSource, storeCopySource} {
+		fmt.Fprintf(h, "%d\x00", len(b))
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+const (
+	checkerEnvFile = "checker-env.json"
+	typesModFile   = "kitty-custom-shader-types.slang-module"
+)
+
+type checkerEnv struct {
+	KittyStamp  string   `json:"kitty_stamp"`
+	SlangcStamp string   `json:"slangc_stamp"`
+	SlangcVer   string   `json:"slangc_ver"`
+	Targets     []Target `json:"targets"`
+	Types       string   `json:"types"`
+}
+
+func loadCheckerEnv(dir, kStamp, sStamp string) (checkerEnv, bool) {
+	if kStamp == "" || sStamp == "" {
+		return checkerEnv{}, false
+	}
+	b, err := os.ReadFile(filepath.Join(dir, checkerEnvFile))
+	if err != nil {
+		return checkerEnv{}, false
+	}
+	var env checkerEnv
+	if json.Unmarshal(b, &env) != nil {
+		return checkerEnv{}, false
+	}
+	if env.KittyStamp != kStamp || env.SlangcStamp != sStamp || env.SlangcVer == "" || len(env.Targets) == 0 || env.Types == "" {
+		return checkerEnv{}, false
+	}
+	if _, err := os.Stat(filepath.Join(dir, typesModFile)); err != nil {
+		return checkerEnv{}, false
+	}
+	return env, true
+}
+
 // NewChecker sets up dir with kitty's types module and katnip's libraries.
 // libs are more library files the checked shaders import.
 func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) {
-	types, targets, err := KittyTypes(kittyCmd)
-	if err != nil {
-		return nil, err
+	if kittyCmd == "" {
+		kittyCmd = "kitty"
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	c := &Checker{dir: dir, slangc: Slangc(), targets: targets}
-	ver, err := c.exec(nil, "-version")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrNoSlangc, err)
-	}
+	slangc := Slangc()
+	c := &Checker{dir: dir, slangc: slangc}
+
 	all := map[string][]byte{StripModule: stripSource, StoreModule: storeSource}
 	for name, src := range libs {
 		if reserved(name) || all[name] != nil {
@@ -135,10 +195,72 @@ func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) 
 			return nil, err
 		}
 	}
-	if _, err := c.run(types, "-module-name", "kitty_custom_shader_types", "-o",
-		filepath.Join(dir, "kitty-custom-shader-types.slang-module"), "--", "-"); err != nil {
-		return nil, fmt.Errorf("shader: kitty's shader types do not compile: %v", err)
+
+	kStamp, _ := BinStamp(kittyCmd)
+	sBin, _ := BinStamp(slangc[0])
+	sStamp := ""
+	if sBin != "" {
+		sStamp = sBin + "\x00" + strings.Join(slangc, "\x00")
 	}
+
+	var (
+		types   []byte
+		targets []Target
+		ver     string
+	)
+	if env, ok := loadCheckerEnv(dir, kStamp, sStamp); ok {
+		types = []byte(env.Types)
+		targets = env.Targets
+		ver = env.SlangcVer
+	} else {
+		var (
+			kerr, serr error
+			wg         sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			types, targets, kerr = KittyTypes(kittyCmd)
+		}()
+		go func() {
+			defer wg.Done()
+			ver, serr = c.exec(nil, "-version")
+		}()
+		wg.Wait()
+		if kerr != nil {
+			return nil, kerr
+		}
+		if serr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrNoSlangc, serr)
+		}
+		modPath := filepath.Join(dir, typesModFile)
+		tmp, err := os.CreateTemp(dir, ".types-*.slang-module")
+		if err != nil {
+			return nil, err
+		}
+		tmpName := tmp.Name()
+		tmp.Close()
+		if _, err := c.run(types, "-module-name", "kitty_custom_shader_types", "-o", tmpName, "--", "-"); err != nil {
+			os.Remove(tmpName)
+			return nil, fmt.Errorf("shader: kitty's shader types do not compile: %v", err)
+		}
+		if err := os.Rename(tmpName, modPath); err != nil {
+			os.Remove(tmpName)
+			return nil, err
+		}
+		if kStamp != "" && sStamp != "" {
+			if b, err := json.Marshal(checkerEnv{
+				KittyStamp:  kStamp,
+				SlangcStamp: sStamp,
+				SlangcVer:   ver,
+				Targets:     targets,
+				Types:       string(types),
+			}); err == nil {
+				_ = writeIfChanged(filepath.Join(dir, checkerEnvFile), b)
+			}
+		}
+	}
+	c.targets = targets
 	c.key = keyOf(ver+"\x00"+c.targetsKey(), types, all)
 	return c, nil
 }

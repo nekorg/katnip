@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -149,5 +150,35 @@ func TestCheckerKeyFollowsTheLibraries(t *testing.T) {
 	changed := map[string][]byte{"lib.slang": append([]byte("// v2\n"), lib["lib.slang"]...)}
 	if bytes.Equal(a.Key(), checker(t, changed).Key()) {
 		t.Fatal("a changed library kept the key")
+	}
+}
+
+func TestCheckerReusesCachedEnv(t *testing.T) {
+	if Available(testKitty()) != nil {
+		t.Skip("needs kitty 0.49+ and slangc")
+	}
+	dir := t.TempDir()
+	a, err := NewChecker(dir, testKitty(), nil)
+	if err != nil {
+		t.Fatalf("first NewChecker: %v", err)
+	}
+	mod := filepath.Join(dir, typesModFile)
+	before, err := os.Stat(mod)
+	if err != nil {
+		t.Fatalf("stat types module: %v", err)
+	}
+	b, err := NewChecker(dir, testKitty(), nil)
+	if err != nil {
+		t.Fatalf("second NewChecker: %v", err)
+	}
+	after, err := os.Stat(mod)
+	if err != nil {
+		t.Fatalf("stat types module after: %v", err)
+	}
+	if !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("second NewChecker recompiled kitty_custom_shader_types")
+	}
+	if !bytes.Equal(a.Key(), b.Key()) {
+		t.Fatal("cached NewChecker returned different key")
 	}
 }
