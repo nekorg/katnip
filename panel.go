@@ -456,13 +456,14 @@ func (p *Panel) ShmPath() string {
 	return p.shmStream.Path()
 }
 
-// EndStream marks the panel's side of the stream finished: a Read on it
-// returns io.EOF instead of blocking forever, here and in a process that
-// took the stream over with [OpenStream]. Call it once the panel process is
-// gone — a reader has no other way to notice that.
+// EndStream marks both directions of the stream finished: blocked Reads return
+// io.EOF and blocked Writes return io.ErrClosedPipe, here and in a process
+// that took the stream over with [OpenStream]. Call it once the panel process
+// is gone.
 func (p *Panel) EndStream() {
 	if p.shmStream != nil {
 		p.shmStream.CloseRead()
+		p.shmStream.CloseWrite()
 	}
 }
 
