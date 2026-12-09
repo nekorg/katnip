@@ -8,19 +8,29 @@ package shader
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
 
+// testKitty is the kitty the checks read, KATNIP_TEST_KITTY or kitty
+func testKitty() string {
+	if k := os.Getenv("KATNIP_TEST_KITTY"); k != "" {
+		return k
+	}
+	return "kitty"
+}
+
 func checker(t *testing.T, libs map[string][]byte) *Checker {
 	t.Helper()
-	for _, bin := range []string{"kitty", Slangc()[0]} {
+	for _, bin := range []string{testKitty(), Slangc()[0]} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("no %s", bin)
 		}
 	}
-	c, err := NewChecker(t.TempDir(), "", libs)
+	c, err := NewChecker(t.TempDir(), testKitty(), libs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +90,8 @@ float4 entry(float4 pos: SV_Position) : SV_Target { return float4(p.level); }
 
 func TestCheckerLinkCatchesWhatTheProfileLacks(t *testing.T) {
 	c := checker(t, nil)
-	if c.profile != "glsl_150" {
-		t.Skipf("kitty links at %s", c.profile)
+	if !slices.ContainsFunc(c.targets, func(t Target) bool { return slices.Contains(t.Args, "glsl_150") }) {
+		t.Skipf("kitty links for %v", c.targets)
 	}
 	src := `#language slang 2026
 uniform uint u;
@@ -96,8 +106,38 @@ float4 entry(float4 pos: SV_Position) : SV_Target { return float4(CAST); }
 		t.Fatalf("module: %v", err)
 	}
 	// glsl_150 has no bit casts, kitty fails the pipeline on them at link time
-	if err := c.Link("bits.slang", bits, "entry"); err == nil || !strings.Contains(err.Error(), "profile") {
+	err := c.Link("bits.slang", bits, "entry")
+	if err == nil || !strings.Contains(err.Error(), "profile") {
 		t.Fatalf("err = %v, want the profile upgrade", err)
+	}
+	if len(c.targets) > 1 && !strings.HasPrefix(err.Error(), "glsl-") {
+		t.Fatalf("err = %v, want the target named", err)
+	}
+}
+
+func TestCheckerTargets(t *testing.T) {
+	c := checker(t, nil)
+	ids := []string{}
+	for _, tg := range c.Targets() {
+		if len(tg.Args) < 2 || tg.Args[0] != "-target" {
+			t.Errorf("%s links with %v", tg.ID, tg.Args)
+		}
+		ids = append(ids, tg.ID)
+	}
+	t.Logf("targets %v", ids)
+	// every kitty links glsl; the ones with a vulkan driver spirv too
+	if !slices.ContainsFunc(ids, func(id string) bool { return strings.HasPrefix(id, "glsl-") }) {
+		t.Fatalf("no glsl target in %v", ids)
+	}
+}
+
+func TestCheckerKeyFollowsTheTargets(t *testing.T) {
+	a := checker(t, nil)
+	b := *a
+	b.targets = append(slices.Clone(a.targets), Target{ID: "spirv-99", Args: []string{"-target", "spirv"}})
+	tj := func(c *Checker) []byte { return keyOf(c.targetsKey(), nil, nil) }
+	if bytes.Equal(tj(a), tj(&b)) {
+		t.Fatal("a new target kept the key")
 	}
 }
 
