@@ -72,7 +72,8 @@ type Store struct {
 type StoreLayout struct {
 	Width, Height int
 	// PageTexels is how many bulk texels one frame carries. It has to fit in
-	// the strip's data, after the header and the fields.
+	// the strip's data, after the header and the fields. 0 is a store with
+	// no bulk area, for slots alone.
 	PageTexels int
 	// SlotTexels are reserved for state the shaders keep themselves.
 	SlotTexels int
@@ -108,7 +109,7 @@ func (s *Store) layout(l StoreLayout) error {
 		return fmt.Errorf("shader: store width %d out of range", l.Width)
 	case l.Height < 2 || l.Height > 255:
 		return fmt.Errorf("shader: store height %d out of range, 2 to 255", l.Height)
-	case l.PageTexels < 1 || l.PageTexels > 0xffff:
+	case l.PageTexels < 0 || l.PageTexels > 0xffff:
 		return fmt.Errorf("shader: %d texel pages", l.PageTexels)
 	case l.SlotTexels < 0 || l.SlotTexels > 0xffff:
 		return fmt.Errorf("shader: %d slot texels", l.SlotTexels)
@@ -118,7 +119,10 @@ func (s *Store) layout(l StoreLayout) error {
 		return fmt.Errorf("shader: %d slot texels do not fit", l.SlotTexels)
 	}
 	// every page costs its texels plus one page table entry
-	pages := min(free/(l.PageTexels+1), MaxStorePages)
+	pages := 0
+	if l.PageTexels > 0 {
+		pages = min(free/(l.PageTexels+1), MaxStorePages)
+	}
 	fieldPx := (storeFixedFields + pages + 2) / 3
 	if HeaderPixels+fieldPx+l.PageTexels > l.Width {
 		return fmt.Errorf("shader: a %d texel page does not fit a %d px strip", l.PageTexels, l.Width)

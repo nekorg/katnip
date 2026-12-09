@@ -29,6 +29,8 @@ static const uint3 MARK = uint3(75u, 83u, 0u);
 
 public struct Store {
     public Strip s;
+    // where the store's fields start in the strip's
+    public uint base;
     // the strip is there and its layout fits the panel
     public bool ok;
     // persist holds this generation's data
@@ -79,8 +81,15 @@ store_bytes(float4 v) {
 
 public Store
 store_open(KittyTextures t, KittyCustomShaderData d) {
+    return store_open_at(t, d, 0u);
+}
+
+// for a program that keeps fields of its own before the store's
+public Store
+store_open_at(KittyTextures t, KittyCustomShaderData d, uint base) {
     Store st;
     st.s = strip_open(t, d);
+    st.base = base;
     st.ok = false;
     st.valid = false;
     st.gen = 0u;
@@ -92,19 +101,19 @@ store_open(KittyTextures t, KittyCustomShaderData d) {
     st.page_ver = 0u;
     st.image_rows = 0u;
     st.data_rows = 0u;
-    if (!st.s.ok || st.s.field_px * 3u < FIXED)
+    if (!st.s.ok || st.s.field_px * 3u < base + FIXED)
         return st;
-    st.gen = strip_u8(st.s, t, d, 0u);
-    st.height = strip_u8(st.s, t, d, 1u);
-    st.page_texels = max(1u, strip_u16(st.s, t, d, 2u));
-    st.slot_texels = strip_u16(st.s, t, d, 4u);
-    st.pages = strip_u8(st.s, t, d, 6u);
-    st.page = strip_u8(st.s, t, d, 7u);
-    st.page_ver = strip_u8(st.s, t, d, 8u);
+    st.gen = strip_u8(st.s, t, d, base);
+    st.height = strip_u8(st.s, t, d, base + 1u);
+    st.page_texels = max(1u, strip_u16(st.s, t, d, base + 2u));
+    st.slot_texels = strip_u16(st.s, t, d, base + 4u);
+    st.pages = strip_u8(st.s, t, d, base + 6u);
+    st.page = strip_u8(st.s, t, d, base + 7u);
+    st.page_ver = strip_u8(st.s, t, d, base + 8u);
     st.image_rows = (st.height + 1u) / 2u;
     st.data_rows = st.height / 2u;
     float2 vp = float2(d.viewport_size_pixels);
-    if (st.s.origin.y + float(st.height) > vp.y + 0.5 || FIXED + st.pages > st.s.field_px * 3u)
+    if (st.s.origin.y + float(st.height) > vp.y + 0.5 || base + FIXED + st.pages > st.s.field_px * 3u)
         return st;
     if (store_bulk_at(st) + st.pages * st.page_texels > st.data_rows * st.s.width)
         return st;
@@ -186,7 +195,7 @@ store_page_ready(Store st, KittyTextures t, KittyCustomShaderData d, uint i) {
     if (!st.valid || i >= st.pages)
         return false;
     uint3 e = store_bytes(store_raw(st, t, d, 1u + i));
-    return e.y == 255u && e.x == strip_u8(st.s, t, d, FIXED + i);
+    return e.y == 255u && e.x == strip_u8(st.s, t, d, st.base + FIXED + i);
 }
 
 // every page under bulk bytes [off, off+len) is ready

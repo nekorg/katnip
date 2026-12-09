@@ -73,12 +73,33 @@ func TestStoreLayout(t *testing.T) {
 	}
 }
 
+func TestStoreWithSlotsAlone(t *testing.T) {
+	s, err := NewStore(StoreLayout{Width: 100, Height: 21, SlotTexels: 500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Pages() != 0 || s.PageBytes() != 0 || s.BulkBytes() != 0 || s.FieldBytes() != 9 {
+		t.Fatalf("pages %d page %d bulk %d fields %d", s.Pages(), s.PageBytes(), s.BulkBytes(), s.FieldBytes())
+	}
+	s.SetBackground(true)
+	if _, ok := s.Next(time.Unix(100, 0)); ok {
+		t.Fatal("a store without pages wants frames")
+	}
+	fields := make([]byte, s.FieldBytes())
+	if err := s.Encode(time.Unix(100, 0), fields, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fields[6] != 0 || fields[7] != noPage || (int(fields[4])<<8|int(fields[5])) != 500 {
+		t.Fatalf("fields % x", fields)
+	}
+}
+
 func TestStoreLayoutRejects(t *testing.T) {
 	for name, l := range map[string]StoreLayout{
 		"no width":       {Height: 21, PageTexels: 10},
 		"one row":        {Width: 100, Height: 1, PageTexels: 10},
 		"too tall":       {Width: 100, Height: 256, PageTexels: 10},
-		"no page":        {Width: 100, Height: 21},
+		"negative page":  {Width: 100, Height: 21, PageTexels: -1},
 		"page too wide":  {Width: 100, Height: 21, PageTexels: 95},
 		"slots too many": {Width: 100, Height: 21, PageTexels: 10, SlotTexels: 1000},
 	} {
@@ -271,7 +292,7 @@ func TestStoreRelayout(t *testing.T) {
 		t.Fatal("bytes that still fit were dropped")
 	}
 	bad := bar
-	bad.PageTexels = 0
+	bad.Height = 1
 	pages := s.Pages()
 	if err := s.Relayout(bad); err == nil || s.Pages() != pages || s.gen != 1 {
 		t.Fatal("a failed relayout changed the store")
