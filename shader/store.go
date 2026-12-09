@@ -77,6 +77,11 @@ type StoreLayout struct {
 	PageTexels int
 	// SlotTexels are reserved for state the shaders keep themselves.
 	SlotTexels int
+	// FieldBase is field bytes the caller keeps before the store's, matching
+	// store_open_at(..., base).
+	FieldBase int
+	// MaxPages caps the page count; 0 uses all that fit.
+	MaxPages int
 }
 
 const (
@@ -113,6 +118,10 @@ func (s *Store) layout(l StoreLayout) error {
 		return fmt.Errorf("shader: %d texel pages", l.PageTexels)
 	case l.SlotTexels < 0 || l.SlotTexels > 0xffff:
 		return fmt.Errorf("shader: %d slot texels", l.SlotTexels)
+	case l.FieldBase < 0 || l.FieldBase+storeFixedFields > MaxFieldBytes:
+		return fmt.Errorf("shader: field base %d out of range", l.FieldBase)
+	case l.MaxPages < 0:
+		return fmt.Errorf("shader: %d max pages", l.MaxPages)
 	}
 	free := (l.Height/2)*l.Width - 1 - l.SlotTexels
 	if free < 0 {
@@ -121,9 +130,13 @@ func (s *Store) layout(l StoreLayout) error {
 	// every page costs its texels plus one page table entry
 	pages := 0
 	if l.PageTexels > 0 {
-		pages = min(free/(l.PageTexels+1), MaxStorePages)
+		cap := MaxStorePages - l.FieldBase
+		if l.MaxPages > 0 && l.MaxPages < cap {
+			cap = l.MaxPages
+		}
+		pages = min(free/(l.PageTexels+1), cap)
 	}
-	fieldPx := (storeFixedFields + pages + 2) / 3
+	fieldPx := (l.FieldBase + storeFixedFields + pages + 2) / 3
 	if HeaderPixels+fieldPx+l.PageTexels > l.Width {
 		return fmt.Errorf("shader: a %d texel page does not fit a %d px strip", l.PageTexels, l.Width)
 	}

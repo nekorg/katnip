@@ -308,3 +308,32 @@ func TestStoreEncodeNeedsRoom(t *testing.T) {
 		t.Error("short data")
 	}
 }
+
+func TestStoreFieldBaseAndMaxPages(t *testing.T) {
+	s, err := NewStore(StoreLayout{Width: 1917, Height: 21, PageTexels: 10, FieldBase: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Pages() != MaxStorePages-2 || s.FieldBytes()+2 != MaxFieldBytes {
+		t.Fatalf("pages %d fields %d", s.Pages(), s.FieldBytes())
+	}
+	if _, err := NewEncoder(make([]byte, 1917*3), 2+s.FieldBytes()); err != nil {
+		t.Fatalf("encoder with field base: %v", err)
+	}
+	capped, err := NewStore(StoreLayout{Width: 1917, Height: 21, PageTexels: 10, FieldBase: 2, MaxPages: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capped.Pages() != 12 {
+		t.Fatalf("capped pages %d, want 12", capped.Pages())
+	}
+	for name, l := range map[string]StoreLayout{
+		"negative base": {Width: 100, Height: 21, FieldBase: -1},
+		"base too big":  {Width: 100, Height: 21, FieldBase: MaxStorePages + 1},
+		"negative cap":  {Width: 100, Height: 21, PageTexels: 10, MaxPages: -1},
+	} {
+		if _, err := NewStore(l); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
