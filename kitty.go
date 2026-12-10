@@ -22,6 +22,7 @@ package katnip
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,6 +48,7 @@ type kittySockMsg struct {
 	Command       string          `json:"cmd"`
 	Version       [3]uint64       `json:"version"`
 	NoResponse    bool            `json:"no_response,omitempty"`
+	Async         string          `json:"async,omitempty"`
 	KittyWindowId uint64          `json:"kitty_window_id,omitempty"`
 	Payload       json.RawMessage `json:"payload,omitempty"`
 }
@@ -293,7 +295,7 @@ func (k *Kitty) Dispatch(cmd string, payload any) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	_, err := k.command(cmd, payload, false)
+	_, err := k.command(cmd, payload, false, false)
 	return err
 }
 
@@ -304,10 +306,18 @@ func (k *Kitty) Command(cmd string, payload any) (map[string]any, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
-	return k.command(cmd, payload, true)
+	return k.command(cmd, payload, true, false)
 }
 
-func (k *Kitty) command(cmd string, payload any, wantResponse bool) (map[string]any, error) {
+// sends an asynchronous kitty rc command (like screenshot) that requires an async id.
+func (k *Kitty) AsyncCommand(cmd string, payload any) (map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return k.command(cmd, payload, true, true)
+}
+
+func (k *Kitty) command(cmd string, payload any, wantResponse, isAsync bool) (map[string]any, error) {
 	var p []byte
 	var err error
 	// easiest way to induce omitempty for payload
@@ -337,6 +347,9 @@ func (k *Kitty) command(cmd string, payload any, wantResponse bool) (map[string]
 		Version:    kittyMinVersion,
 		NoResponse: !wantResponse,
 		Payload:    p,
+	}
+	if isAsync {
+		msg.Async = fmt.Sprintf("katnip-%d", time.Now().UnixNano())
 	}
 
 	msgBytes, err := json.Marshal(msg)
@@ -445,4 +458,42 @@ func (k *Kitty) ToggleVisibility() error {
 	return k.Dispatch("resize-os-window", map[string]string{
 		"action": "toggle-visibility",
 	})
+}
+
+type ScreenshotOptions struct {
+	Match      string
+	MatchTab   string
+	OutputPath string
+}
+
+// grabs a png screenshot over kitty's socket rc.
+// returns png bytes when OutputPath is empty; otherwise kitty writes the file directly.
+func (k *Kitty) Screenshot(opts ScreenshotOptions) ([]byte, error) {
+	payload := map[string]any{}
+	if opts.Match != "" {
+		payload["match"] = opts.Match
+	}
+	if opts.MatchTab != "" {
+		payload["match_tab"] = opts.MatchTab
+	}
+	if opts.OutputPath != "" {
+		payload["output_path"] = opts.OutputPath
+	}
+
+	resp, err := k.AsyncCommand("screenshot", payload)
+	if err != nil {
+		return nil, err
+	}
+	if opts.OutputPath != "" {
+		return nil, nil
+	}
+	raw, ok := resp["data"].(string)
+	if !ok {
+		return nil, fmt.Errorf("screenshot: missing data field")
+	}
+	pngBytes, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("screenshot: invalid base64: %w", err)
+	}
+	return pngBytes, nil
 }
