@@ -415,6 +415,25 @@ func (k *Kitty) SetOpacity(opacity float64) error {
 	return k.Dispatch("set-background-opacity", map[string]float64{"opacity": opacity})
 }
 
+// sets window padding/margin values (keys like "padding-top", values in points or nil for default).
+func (k *Kitty) SetSpacing(settings map[string]any) error {
+	return k.Dispatch("set-spacing", map[string]any{"settings": settings})
+}
+
+// sets terminal colors (keys like "background"/"foreground", values as 24-bit rgb ints).
+func (k *Kitty) SetColors(colors map[string]any) error {
+	return k.Dispatch("set-colors", map[string]any{"colors": colors})
+}
+
+// applies incremental os-panel layer-shell settings on this panel.
+func (k *Kitty) SetPanelSettings(settings []string) error {
+	return k.Dispatch("resize-os-window", map[string]any{
+		"action":      "os-panel",
+		"incremental": true,
+		"os_panel":    settings,
+	})
+}
+
 // Resize sets the panel's size in cells. kitty's "incremental" means "change
 // only the settings I named", not "treat these as offsets": the values are
 // absolute.
