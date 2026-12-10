@@ -39,9 +39,8 @@ import (
 // a per-panel --config or -o belongs on [HostConfig] instead.
 
 const (
-	// hostSocketWait bounds how long Spawn waits for the new instance to
-	// bind its control socket.
-	hostSocketWait = 10 * time.Second
+	hostSocketWait       = 10 * time.Second
+	hostShaderSocketWait = 30 * time.Second
 	// hostExitWait is how long Close gives the instance to notice its last
 	// window has gone before killing it.
 	hostExitWait = 2 * time.Second
@@ -133,7 +132,7 @@ func Spawn(cfg HostConfig, name string, first Config) (*Host, *Panel, error) {
 	h.proc = p.Cmd
 	go h.reapInstance()
 
-	if err := h.awaitSocket(); err != nil {
+	if err := h.awaitSocket(hostStartupTimeout(cfg.KittyOverrides)); err != nil {
 		p.Kill()
 		p.Close()
 		return nil, nil, err
@@ -257,10 +256,27 @@ func (h *Host) reapInstance() {
 // instance is not ours to watch.
 func (h *Host) Done() <-chan struct{} { return h.exited }
 
+func hostStartupTimeout(overrides []string) time.Duration {
+	for _, override := range overrides {
+		value, ok := strings.CutPrefix(strings.TrimSpace(override), "custom_shaders")
+		if !ok || value == "" {
+			continue
+		}
+		switch value[0] {
+		case '=', ' ', '\t':
+			value, _ = strings.CutPrefix(strings.TrimSpace(value), "=")
+			if strings.TrimSpace(value) != "" {
+				return hostShaderSocketWait
+			}
+		}
+	}
+	return hostSocketWait
+}
+
 // awaitSocket waits for the instance to start listening. kitty binds the
 // socket well after fork, so the first command has to be held back.
-func (h *Host) awaitSocket() error {
-	deadline := time.Now().Add(hostSocketWait)
+func (h *Host) awaitSocket(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		if _, err := h.k.Command("ls", nil); err == nil {
