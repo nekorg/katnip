@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,10 +31,13 @@ import (
 type Checker struct {
 	dir    string
 	slangc []string
+	comp   compiler
 	// every target kitty may link pipelines for
 	targets []Target
 	// what the checks depend on besides the file checked, see Key
 	key []byte
+	// precompiled library .slang-module file names in dir
+	libMods []string
 }
 
 // Target is a shader target kitty links pipelines for, glsl-140 or spirv-16
@@ -81,6 +85,9 @@ func KittyTypes(kittyCmd string) (types []byte, targets []Target, err error) {
 	if kittyCmd == "" {
 		kittyCmd = "kitty"
 	}
+	if fastTypes, fastTargets, ok := kittyTypesFast(kittyCmd); ok {
+		return fastTypes, fastTargets, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	var out, errb bytes.Buffer
@@ -108,6 +115,86 @@ func KittyTypes(kittyCmd string) (types []byte, targets []Target, err error) {
 		return nil, nil, errors.New("shader: kitty has no shader types")
 	}
 	return []byte(rest), targets, nil
+}
+
+// reads types.slang and shader targets straight from kitty's install tree
+// instead of booting python via kitty +runpy (~250ms). falls back on any layout mismatch.
+func kittyTypesFast(kittyCmd string) ([]byte, []Target, bool) {
+	p, err := exec.LookPath(kittyCmd)
+	if err != nil {
+		return nil, nil, false
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	binDir := filepath.Dir(p)
+	bases := []string{
+		filepath.Join(binDir, "..", "lib", "kitty"),
+		filepath.Join(binDir, "..", "lib64", "kitty"),
+		filepath.Join(binDir, "..", "Resources", "kitty"),
+	}
+	for _, base := range bases {
+		types, err := os.ReadFile(filepath.Join(base, "kitty", "shaders", "custom", "types.slang"))
+		if err != nil || len(types) == 0 {
+			continue
+		}
+		shadersDir := filepath.Join(base, "shaders")
+		entries, err := os.ReadDir(shadersDir)
+		if err != nil {
+			continue
+		}
+		var targets []Target
+		unknown := false
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(shadersDir, ent.Name(), "graphics.json")); err != nil {
+				continue
+			}
+			tg, ok := parseKittyTarget(ent.Name())
+			if !ok {
+				unknown = true
+				break
+			}
+			targets = append(targets, tg)
+		}
+		if unknown {
+			return nil, nil, false
+		}
+		if len(targets) > 0 {
+			slices.SortFunc(targets, func(a, b Target) int { return strings.Compare(a.ID, b.ID) })
+			return types, targets, true
+		}
+		// kitty 0.49-0.51 ships flat glsl shaders with glsl-uniforms.json
+		if _, err := os.Stat(filepath.Join(shadersDir, "glsl-uniforms.json")); err == nil {
+			return types, []Target{{ID: "glsl-150", Args: []string{"-target", "glsl", "-profile", "glsl_150"}}}, true
+		}
+	}
+	return nil, nil, false
+}
+
+func parseKittyTarget(spec string) (Target, bool) {
+	family, verStr, ok := strings.Cut(spec, "-")
+	if !ok {
+		return Target{}, false
+	}
+	ver, err := strconv.Atoi(verStr)
+	if err != nil || ver <= 0 {
+		return Target{}, false
+	}
+	maj, minor := ver/10, ver%10
+	switch family {
+	case "glsl":
+		prof := max(150, ver)
+		return Target{ID: spec, Args: []string{"-target", "glsl", "-profile", fmt.Sprintf("glsl_%d", prof)}}, true
+	case "spirv":
+		return Target{ID: spec, Args: []string{"-target", "spirv", "-profile", "glsl_450", "-capability", fmt.Sprintf("spirv_%d_%d", maj, minor), "-fvk-use-entrypoint-name"}}, true
+	case "msl":
+		return Target{ID: spec, Args: []string{"-target", "metal", "-capability", fmt.Sprintf("METAL_%d_%d", maj, minor), "-line-directive-mode", "none"}}, true
+	default:
+		return Target{}, false
+	}
 }
 
 // BinStamp returns a stat fingerprint for executable cmd (resolved path, size,
@@ -140,6 +227,7 @@ func LibKey() string {
 const (
 	checkerEnvFile = "checker-env.json"
 	typesModFile   = "kitty-custom-shader-types.slang-module"
+	libModsKeyFile = "lib-mods.key"
 )
 
 type checkerEnv struct {
@@ -181,17 +269,19 @@ func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) 
 		return nil, err
 	}
 	slangc := Slangc()
-	c := &Checker{dir: dir, slangc: slangc}
+	c := &Checker{dir: dir, slangc: slangc, comp: selectCompiler(kittyCmd, slangc)}
 
 	all := map[string][]byte{StripModule: stripSource, StoreModule: storeSource}
 	for name, src := range libs {
 		if reserved(name) || all[name] != nil {
+			c.Close()
 			return nil, fmt.Errorf("shader: %q is not a usable library file name", name)
 		}
 		all[name] = src
 	}
 	for name, src := range all {
 		if err := writeIfChanged(filepath.Join(dir, name), src); err != nil {
+			c.Close()
 			return nil, err
 		}
 	}
@@ -224,28 +314,33 @@ func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) 
 		}()
 		go func() {
 			defer wg.Done()
-			ver, serr = c.exec(nil, "-version")
+			ver, serr = c.comp.version()
 		}()
 		wg.Wait()
 		if kerr != nil {
+			c.Close()
 			return nil, kerr
 		}
 		if serr != nil {
+			c.Close()
 			return nil, fmt.Errorf("%w: %v", ErrNoSlangc, serr)
 		}
 		modPath := filepath.Join(dir, typesModFile)
 		tmp, err := os.CreateTemp(dir, ".types-*.slang-module")
 		if err != nil {
+			c.Close()
 			return nil, err
 		}
 		tmpName := tmp.Name()
 		tmp.Close()
 		if _, err := c.run(types, "-module-name", "kitty_custom_shader_types", "-o", tmpName, "--", "-"); err != nil {
 			os.Remove(tmpName)
+			c.Close()
 			return nil, fmt.Errorf("shader: kitty's shader types do not compile: %v", err)
 		}
 		if err := os.Rename(tmpName, modPath); err != nil {
 			os.Remove(tmpName)
+			c.Close()
 			return nil, err
 		}
 		if kStamp != "" && sStamp != "" {
@@ -262,7 +357,107 @@ func NewChecker(dir, kittyCmd string, libs map[string][]byte) (*Checker, error) 
 	}
 	c.targets = targets
 	c.key = keyOf(ver+"\x00"+c.targetsKey(), types, all)
+	c.precompileLibs(all)
 	return c, nil
+}
+
+// Close releases any compiler backend resources held by c.
+func (c *Checker) Close() {
+	if c != nil && c.comp != nil {
+		c.comp.close()
+	}
+}
+
+// precompileLibs builds .slang-module files for strip, store, and extra libs once
+// per checker key so subsequent checks and kitty load binary ir instead of source.
+func (c *Checker) precompileLibs(all map[string][]byte) {
+	order := make([]string, 0, len(all))
+	order = append(order, StripModule, StoreModule)
+	var extra []string
+	for name := range all {
+		if name != StripModule && name != StoreModule {
+			extra = append(extra, name)
+		}
+	}
+	slices.Sort(extra)
+	order = append(order, extra...)
+
+	keyHex := hex.EncodeToString(c.key)
+	keyPath := filepath.Join(c.dir, libModsKeyFile)
+	cached := false
+	if b, err := os.ReadFile(keyPath); err == nil && string(b) == keyHex {
+		cached = true
+		for _, name := range order {
+			mod := strings.TrimSuffix(name, ".slang") + ".slang-module"
+			if _, err := os.Stat(filepath.Join(c.dir, mod)); err != nil {
+				cached = false
+				break
+			}
+		}
+	}
+	if cached {
+		for _, name := range order {
+			c.libMods = append(c.libMods, strings.TrimSuffix(name, ".slang")+".slang-module")
+		}
+		return
+	}
+	// drop stale .slang-module files before rebuilding so slang does not import old ir
+	for _, name := range order {
+		mod := strings.TrimSuffix(name, ".slang") + ".slang-module"
+		_ = os.Remove(filepath.Join(c.dir, mod))
+	}
+	built := make([]string, 0, len(order))
+	allOK := true
+	for _, name := range order {
+		mod := strings.TrimSuffix(name, ".slang") + ".slang-module"
+		out := filepath.Join(c.dir, mod)
+		tmp, err := os.CreateTemp(c.dir, ".lib-*.slang-module")
+		if err != nil {
+			allOK = false
+			continue
+		}
+		tmpName := tmp.Name()
+		tmp.Close()
+		if _, err := c.run(nil, "-o", tmpName, filepath.Join(c.dir, name)); err != nil {
+			os.Remove(tmpName)
+			allOK = false
+			continue
+		}
+		if err := os.Rename(tmpName, out); err != nil {
+			os.Remove(tmpName)
+			allOK = false
+			continue
+		}
+		built = append(built, mod)
+	}
+	c.libMods = built
+	if allOK {
+		_ = writeIfChanged(keyPath, []byte(keyHex))
+	}
+}
+
+// LibModules returns precompiled .slang-module bytes for strip, store, and
+// extra libraries so callers can place them into kitty's pipeline dir.
+func (c *Checker) LibModules() map[string][]byte {
+	if len(c.libMods) == 0 {
+		return nil
+	}
+	out := make(map[string][]byte, len(c.libMods))
+	for _, name := range c.libMods {
+		if b, err := os.ReadFile(filepath.Join(c.dir, name)); err == nil && len(b) > 0 {
+			out[name] = b
+		}
+	}
+	return out
+}
+
+// PutModule writes a cached .slang-module into the checker dir so Link can
+// import it without recompiling the module from source.
+func (c *Checker) PutModule(name string, data []byte) error {
+	if filepath.Base(name) != name || !strings.HasSuffix(name, ".slang-module") {
+		return fmt.Errorf("shader: %q is not a usable module file name", name)
+	}
+	return writeIfChanged(filepath.Join(c.dir, name), data)
 }
 
 func (c *Checker) targetsKey() string {
@@ -278,20 +473,40 @@ func (c *Checker) Targets() []Target { return slices.Clone(c.targets) }
 // Results cached under it stay true.
 func (c *Checker) Key() []byte { return c.key }
 
-// Module compiles name as kitty compiles a shader of a pipeline. The error
-// is slangc's message.
+// Module compiles name as kitty compiles a shader of a pipeline and keeps the
+// resulting .slang-module in the checker dir so later Link calls reuse it.
 func (c *Checker) Module(name string, src []byte) error {
+	_, err := c.CompileModule(name, src)
+	return err
+}
+
+// CompileModule compiles name into a .slang-module, keeps it in the checker
+// dir for Link, and returns the compiled binary ir bytes.
+func (c *Checker) CompileModule(name string, src []byte) ([]byte, error) {
 	if reserved(name) {
-		return fmt.Errorf("shader: %q is not a usable shader file name", name)
+		return nil, fmt.Errorf("shader: %q is not a usable shader file name", name)
 	}
 	path := filepath.Join(c.dir, name)
 	if err := writeIfChanged(path, src); err != nil {
-		return err
+		return nil, err
 	}
 	out := filepath.Join(c.dir, strings.TrimSuffix(name, ".slang")+".slang-module")
-	defer os.Remove(out)
-	_, err := c.run(nil, "-o", out, path)
-	return err
+	tmp, err := os.CreateTemp(c.dir, ".mod-*.slang-module")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	tmp.Close()
+	if _, err := c.run(nil, "-o", tmpName, path); err != nil {
+		os.Remove(tmpName)
+		os.Remove(out)
+		return nil, err
+	}
+	if err := os.Rename(tmpName, out); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	return os.ReadFile(out)
 }
 
 // Link compiles name with entry as a fragment shader for every target, the
@@ -350,24 +565,10 @@ func (c *Checker) link(name string, src []byte, entry string, reflect bool) ([]b
 
 // run is slangc with kitty's flags
 func (c *Checker) run(stdin []byte, args ...string) (string, error) {
-	return c.exec(stdin, append([]string{"-warnings-as-errors", "all", "-lang", "slang", "-I", c.dir}, args...)...)
-}
-
-func (c *Checker) exec(stdin []byte, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, c.slangc[0], append(append([]string{}, c.slangc[1:]...), args...)...)
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return "", errors.New(msg)
-		}
-		return "", err
-	}
-	return string(out), nil
+	full := make([]string, 0, 6+len(args))
+	full = append(full, "-warnings-as-errors", "all", "-lang", "slang", "-I", c.dir)
+	full = append(full, args...)
+	return c.comp.compile(stdin, c.dir, full...)
 }
 
 func keyOf(ver string, types []byte, libs map[string][]byte) []byte {

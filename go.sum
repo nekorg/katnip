@@ -2,5 +2,7 @@ github.com/codelif/shmstream v0.1.0 h1:Z9YVe3QFRUKQPVeSe95Se2YLPa0x5248KY1rmyZfP
 github.com/codelif/shmstream v0.1.0/go.mod h1:egLjfn0XvTi8zbz4O2E3EPFMfpQoxh0KK6vbcL5BBgw=
 github.com/codelif/shmstream v0.2.0 h1:4c4mEOcjIa8gyabF80jMsTt6xISAxR4StcS2F85V9PM=
 github.com/codelif/shmstream v0.2.0/go.mod h1:egLjfn0XvTi8zbz4O2E3EPFMfpQoxh0KK6vbcL5BBgw=
+github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
+github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 golang.org/x/sys v0.33.0 h1:q3i8TbbEz+JRD9ywIRlyRAQbM0qF7hu24q3teo2hbuw=
 golang.org/x/sys v0.33.0/go.mod h1:BJP2sWEmIv4KK5OTEluFJCKSidICx8ciO85XgH3Ak8k=

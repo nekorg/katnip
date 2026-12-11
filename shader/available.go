@@ -8,10 +8,12 @@ package shader
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -77,11 +79,62 @@ func Probe(kittyCmd string) (Kitty, error) {
 	if _, err := exec.LookPath(cmd[0]); err != nil {
 		return k, fmt.Errorf("%w: %s", ErrNoSlangc, cmd[0])
 	}
-	// kitty runs this on every pipeline load, a broken install fails here too
-	if _, err := run(cmd[0], append(cmd[1:], "-version")...); err != nil {
+	// kitty runs this on every pipeline load, a broken install fails here too.
+	// prefer libslang/kitty-slangc when SLANGC is unset to avoid a ~330ms spawn.
+	comp := selectCompiler(kittyCmd, cmd)
+	defer comp.close()
+	if _, err := comp.version(); err != nil {
 		return k, fmt.Errorf("%w: %s -version: %v", ErrNoSlangc, cmd[0], err)
 	}
 	return k, nil
+}
+
+const probeCacheFile = "probe.json"
+
+type probeCache struct {
+	KittyStamp  string `json:"kitty_stamp"`
+	SlangcStamp string `json:"slangc_stamp"`
+	Version     [3]int `json:"version"`
+}
+
+// ProbeCached reuses a cached Probe result in cacheDir when kitty and slangc
+// binaries are unchanged, skipping subprocess spawns on cache hit.
+func ProbeCached(cacheDir, kittyCmd string) (Kitty, error) {
+	if kittyCmd == "" {
+		kittyCmd = "kitty"
+	}
+	kStamp, _ := BinStamp(kittyCmd)
+	sl := Slangc()
+	sBin, _ := BinStamp(sl[0])
+	sStamp := ""
+	if sBin != "" {
+		sStamp = sBin + "\x00" + strings.Join(sl, "\x00")
+	}
+	if cacheDir != "" && kStamp != "" && sStamp != "" {
+		if b, err := os.ReadFile(filepath.Join(cacheDir, probeCacheFile)); err == nil {
+			var pc probeCache
+			if json.Unmarshal(b, &pc) == nil && pc.KittyStamp == kStamp && pc.SlangcStamp == sStamp && pc.Version != ([3]int{}) {
+				k := Kitty{Version: pc.Version}
+				if older(k.Version, MinKitty) {
+					return k, fmt.Errorf("%w: %d.%d.%d, need %d.%d.%d", ErrOldKitty, k.Version[0], k.Version[1], k.Version[2], MinKitty[0], MinKitty[1], MinKitty[2])
+				}
+				return k, nil
+			}
+		}
+	}
+	k, err := Probe(kittyCmd)
+	if err == nil && cacheDir != "" && kStamp != "" && sStamp != "" {
+		if os.MkdirAll(cacheDir, 0o755) == nil {
+			if b, merr := json.Marshal(probeCache{
+				KittyStamp:  kStamp,
+				SlangcStamp: sStamp,
+				Version:     k.Version,
+			}); merr == nil {
+				_ = writeIfChanged(filepath.Join(cacheDir, probeCacheFile), b)
+			}
+		}
+	}
+	return k, err
 }
 
 func run(name string, args ...string) (string, error) {

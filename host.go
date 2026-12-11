@@ -296,6 +296,16 @@ func (h *Host) awaitSocket(timeout time.Duration) error {
 // Socket is the instance's control socket.
 func (h *Host) Socket() string { return h.socket }
 
+// LoadConfig reloads kitty config with extra overrides (like custom_shaders=...)
+// while keeping previous overrides intact.
+func (h *Host) LoadConfig(overrides ...string) error {
+	_, err := h.k.CommandTimeout("load-config", map[string]any{
+		"override":         overrides,
+		"ignore_overrides": false,
+	}, hostShaderSocketWait)
+	return err
+}
+
 // NewPanel builds a panel that will live in this host as one more OS window.
 // Nothing is created until [Panel.Start].
 //

@@ -182,3 +182,50 @@ func TestCheckerReusesCachedEnv(t *testing.T) {
 		t.Fatal("cached NewChecker returned different key")
 	}
 }
+
+func TestProbeCached(t *testing.T) {
+	if Available(testKitty()) != nil {
+		t.Skip("needs kitty 0.49+ and slangc")
+	}
+	dir := t.TempDir()
+	a, err := ProbeCached(dir, testKitty())
+	if err != nil {
+		t.Fatalf("first ProbeCached: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, probeCacheFile)); err != nil {
+		t.Fatalf("probe cache file missing: %v", err)
+	}
+	b, err := ProbeCached(dir, testKitty())
+	if err != nil {
+		t.Fatalf("second ProbeCached: %v", err)
+	}
+	if a.Version != b.Version {
+		t.Fatalf("version mismatch: %v vs %v", a.Version, b.Version)
+	}
+}
+
+func TestCheckerLibModulesAndCompileModule(t *testing.T) {
+	c := checker(t, lib)
+	mods := c.LibModules()
+	for _, want := range []string{"strip.slang-module", "store.slang-module", "lib.slang-module"} {
+		if len(mods[want]) == 0 {
+			t.Fatalf("missing precompiled lib module %s", want)
+		}
+	}
+	b, err := c.CompileModule("good.slang", []byte(goodShader))
+	if err != nil || len(b) == 0 {
+		t.Fatalf("CompileModule: %v (len=%d)", err, len(b))
+	}
+}
+
+func TestKittyServerFraming(t *testing.T) {
+	var buf bytes.Buffer
+	putU32(&buf, 0)
+	putU32(&buf, slangFlagExiting)
+	putBytes(&buf, []byte("v2026"))
+	putBytes(&buf, []byte("warn"))
+	st, fl, out, errOut, err := readServerResponse(&buf)
+	if err != nil || st != 0 || fl != slangFlagExiting || string(out) != "v2026" || string(errOut) != "warn" {
+		t.Fatalf("framing mismatch: st=%d fl=%d out=%q errOut=%q err=%v", st, fl, out, errOut, err)
+	}
+}

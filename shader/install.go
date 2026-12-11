@@ -76,6 +76,9 @@ type Pipeline struct {
 	// Modules are library files in Files that shaders import but no group
 	// runs. Changing one makes kitty recompile every shader.
 	Modules []string
+	// Precompiled holds optional prebuilt .slang-module files written alongside
+	// the .slang sources so kitty loads binary ir instead of reparsing source.
+	Precompiled map[string][]byte
 }
 
 // Install writes p into dir and returns the kitty option that loads it, for
@@ -180,6 +183,14 @@ func Install(dir string, p Pipeline) (string, error) {
 	}
 	for name, src := range modules {
 		if err := writeIfChanged(filepath.Join(dir, name), src); err != nil {
+			return "", err
+		}
+	}
+	for name, data := range p.Precompiled {
+		if filepath.Base(name) != name || !strings.HasSuffix(name, ".slang-module") {
+			return "", fmt.Errorf("shader: %q is not a usable precompiled module name", name)
+		}
+		if err := writeIfChanged(filepath.Join(dir, name), data); err != nil {
 			return "", err
 		}
 	}

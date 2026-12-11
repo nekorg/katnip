@@ -110,9 +110,18 @@ func (t *ttyTransport) setWriter(w io.Writer) {
 // dials lazily and drops the connection after a failed write, so the next
 // command redials instead of the client needing to be rebuilt.
 type sockTransport struct {
-	path   string
-	conn   net.Conn
-	reader *bufio.Reader
+	path    string
+	conn    net.Conn
+	reader  *bufio.Reader
+	timeout time.Duration
+}
+
+func (t *sockTransport) deadline() time.Time {
+	d := t.timeout
+	if d <= 0 {
+		d = rcTimeout
+	}
+	return time.Now().Add(d)
 }
 
 func (t *sockTransport) connect() error {
@@ -132,7 +141,7 @@ func (t *sockTransport) send(frame []byte) error {
 	if err := t.connect(); err != nil {
 		return err
 	}
-	t.conn.SetWriteDeadline(time.Now().Add(rcTimeout))
+	t.conn.SetWriteDeadline(t.deadline())
 	defer func() {
 		if t.conn != nil {
 			t.conn.SetWriteDeadline(time.Time{})
@@ -150,7 +159,7 @@ func (t *sockTransport) receive() ([]byte, error) {
 	if t.conn == nil {
 		return nil, fmt.Errorf("katnip: not connected")
 	}
-	t.conn.SetReadDeadline(time.Now().Add(rcTimeout))
+	t.conn.SetReadDeadline(t.deadline())
 	defer func() {
 		if t.conn != nil {
 			t.conn.SetReadDeadline(time.Time{})
@@ -306,6 +315,19 @@ func (k *Kitty) Command(cmd string, payload any) (map[string]any, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
+	return k.command(cmd, payload, true, false)
+}
+
+// CommandTimeout runs a command with a custom socket deadline (for slow
+// operations like load-config that may compile shaders).
+func (k *Kitty) CommandTimeout(cmd string, payload any, timeout time.Duration) (map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if st, ok := k.tr.(*sockTransport); ok {
+		prev := st.timeout
+		st.timeout = timeout
+		defer func() { st.timeout = prev }()
+	}
 	return k.command(cmd, payload, true, false)
 }
 
