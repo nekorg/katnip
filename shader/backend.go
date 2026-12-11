@@ -54,6 +54,8 @@ func findKittySlangc(kittyCmd string) string {
 	binDir := filepath.Dir(p)
 	candidates := []string{
 		filepath.Join(binDir, "kitty-slangc"),
+		filepath.Join(binDir, "..", "lib", "kitty", "kitty-slangc"),
+		filepath.Join(binDir, "..", "lib64", "kitty", "kitty-slangc"),
 		filepath.Join(binDir, "..", "lib", "kitty", "kitty", "launcher", "kitty-slangc"),
 		filepath.Join(binDir, "..", "lib64", "kitty", "kitty", "launcher", "kitty-slangc"),
 		filepath.Join(binDir, "..", "libexec", "kitty", "kitty-slangc"),
@@ -171,6 +173,18 @@ func (k *kittyServerCompiler) version() (string, error) {
 	defer k.mu.Unlock()
 	if k.ver != "" {
 		return k.ver, nil
+	}
+	// fast path without spawning a global slang session
+	if k.proc == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+		out, err := exec.CommandContext(ctx, k.exe, "--version").Output()
+		cancel()
+		if err == nil {
+			if v := strings.TrimSpace(string(out)); v != "" {
+				k.ver = v
+				return k.ver, nil
+			}
+		}
 	}
 	if err := k.ensureLocked(); err != nil {
 		return "", err
