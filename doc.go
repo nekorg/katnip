@@ -17,23 +17,30 @@
 // IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 // CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+// Package katnip puts kitty panels on screen and hands back their terminals.
+//
+// A [Host] is one kitty instance. [Host.Open] makes a panel: kitty runs a
+// [Holder] in it, a program that only keeps the terminal open, and katnip
+// opens that terminal for this process. Draw on [Panel.TTY] with any
+// terminal library. One process drives any number of panels and never runs
+// inside one.
+//
+//	host, err := katnip.Start()
+//	if err != nil {
+//		return err
+//	}
+//	defer host.Shutdown()
+//
+//	bar, err := host.Open(katnip.WithEdge(katnip.EdgeBottom), katnip.WithLines(1))
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Fprint(bar.TTY(), "hello")
+//	<-bar.Done()
+//
+// By default kitty dies with this process. To keep panels on screen across a
+// crash, start the host [WithLifetime]([Detached]) and [Attach] to it again.
+//
+// Commands go over kitty's remote control socket. Package rc sends the ones
+// katnip has no method for.
 package katnip
-
-import "fmt"
-
-const envname = "KATNIP"
-
-// Returns "{envname}_{name}".
-//
-// envname is KATNIP by default
-func GetEnvKey(name string) string {
-	return fmt.Sprintf("%s_%s", envname, name)
-}
-
-// Returns "{key}={value}".
-//
-// key is the returned value from GetEnvKey function
-// with name as argument
-func GetEnvPair(name, value string) string {
-	return fmt.Sprintf("%s=%s", GetEnvKey(name), value)
-}

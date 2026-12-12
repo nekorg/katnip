@@ -17,33 +17,10 @@
 // IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 // CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-package katnip
+// Package hook lets package rc reach the host's connection without katnip
+// exporting it.
+package hook
 
-import (
-	"errors"
-	"os/exec"
-	"strings"
-	"time"
-)
+import "encoding/json"
 
-type NotificationWriter struct{}
-
-func (w *NotificationWriter) Write(p []byte) (n int, err error) {
-	cmd := exec.Command("notify-send", strings.TrimRight(string(p), "\n"))
-
-	done := make(chan error)
-	go func() {
-		err := cmd.Run()
-		done <- err
-	}()
-
-	select {
-	case <-time.After(1 * time.Second):
-		return 0, errors.New("Command timed out.")
-	case d := <-done:
-		if d != nil {
-			return 0, d
-		}
-		return len(p), d
-	}
-}
+var Send func(host any, cmd string, payload any) (json.RawMessage, error)

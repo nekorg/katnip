@@ -24,7 +24,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/nekorg/katnip"
 	"github.com/nekorg/katnip/shader"
 )
 
@@ -65,9 +64,9 @@ func expect(off int, seed byte) byte {
 // background resend can heal it.
 func child(dir string) error {
 	out := os.Stdout
-	k := katnip.NewSelfKitty(out)
 	fmt.Fprint(out, "\x1b[?25l\x1b[2J\x1b[2;1Hkatnip store test \x1b[41m      \x1b[0m 0123456789")
-	if err := k.ShaderEvent(storeEvent); err != nil {
+	// remote control over our own tty, kitty runs with allow_remote_control
+	if _, err := fmt.Fprintf(out, "\x1bP@kitty-cmd"+`{"cmd":"action","version":[0,42,2],"no_response":true,"payload":{"action":"shader_event %s"}}`+"\x1b\\", storeEvent); err != nil {
 		return err
 	}
 	var (
