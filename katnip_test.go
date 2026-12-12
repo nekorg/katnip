@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -232,4 +233,12 @@ func TestReleaseOwnedPanics(t *testing.T) {
 	}()
 	h := newHost(newConfig())
 	h.Release()
+}
+
+func TestParseColors(t *testing.T) {
+	got := parseColors("active_border_color #00ff00\nbackground          #0f1419\ncolor10             #aad94c\nforeground #bfbdb6\nnonsense\n")
+	want := map[string]int{"active_border_color": 0x00ff00, "background": 0x0f1419, "color10": 0xaad94c, "foreground": 0xbfbdb6}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
 }

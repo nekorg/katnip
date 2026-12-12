@@ -27,6 +27,7 @@ import (
 	"image/color"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -235,18 +236,66 @@ func (p *Panel) SetOpacity(a float64) error {
 
 // SetColors changes the panel's colors, keyed like kitty.conf (background,
 // foreground, color0 to color255, ...). A nil value goes back to the
-// configured color. Alpha is ignored.
+// configured color, as kitty.conf has it now. Alpha is ignored.
 func (p *Panel) SetColors(colors map[string]color.Color) error {
 	m := make(map[string]any, len(colors))
+	var conf map[string]int
 	for k, c := range colors {
 		if c == nil {
-			m[k] = nil
+			// kitty takes null only for nullable colors and paints the rest
+			// black, so look the configured value up instead
+			if conf == nil {
+				var err error
+				if conf, err = p.configuredColors(); err != nil {
+					return err
+				}
+			}
+			if v, ok := conf[k]; ok {
+				m[k] = v
+			} else {
+				m[k] = nil
+			}
 			continue
 		}
 		n := color.NRGBAModel.Convert(c).(color.NRGBA)
 		m[k] = int(n.R)<<16 | int(n.G)<<8 | int(n.B)
 	}
 	return p.call(rcSetColors{MatchWindow: p.match(), Colors: m})
+}
+
+func (p *Panel) configuredColors() (map[string]int, error) {
+	select {
+	case <-p.done:
+		return nil, ErrClosed
+	default:
+	}
+	raw, err := p.host.rc.call(rcGetColors{Configured: ptr(true)})
+	if err != nil {
+		return nil, err
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, fmt.Errorf("katnip: get-colors: decoding the response: %w", err)
+	}
+	return parseColors(text), nil
+}
+
+// parseColors reads get-colors output, one "name #rrggbb" per line. a
+// nullable color that is unset is simply absent.
+func parseColors(text string) map[string]int {
+	out := map[string]int{}
+	for line := range strings.Lines(text) {
+		f := strings.Fields(line)
+		if len(f) != 2 || len(f[1]) != 7 || f[1][0] != '#' {
+			continue
+		}
+		v, err := strconv.ParseUint(f[1][1:], 16, 32)
+		if err != nil {
+			continue
+		}
+		out[f[0]] = int(v)
+	}
+	return out
 }
 
 // SetFontSize sets the panel's font size in points.
