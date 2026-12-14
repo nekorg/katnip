@@ -52,7 +52,8 @@ type Group struct {
 	// Kitty.ShaderEvent. It stays on until the panel closes. Empty means on
 	// for every panel in the instance.
 	On string
-	// Step is the animation_step, 0 redraws only when content changes.
+	// Step is the animation_step, 0 redraws only when content changes. An
+	// attached group takes the step of the group it follows.
 	Step time.Duration
 	// Shaders are file names in Pipeline.Files, run in order.
 	Shaders []string
@@ -126,6 +127,7 @@ func Install(dir string, p Pipeline) (string, error) {
 		pl.WriteString("textures " + strings.Join(p.Textures, " ") + "\n")
 	}
 	written := map[string]bool{}
+	var step time.Duration
 	for i, g := range p.Groups {
 		last := i == len(p.Groups)-1
 		switch {
@@ -144,11 +146,14 @@ func Install(dir string, p Pipeline) (string, error) {
 		}
 		pl.WriteString("startgroup\n")
 		if g.Attach {
-			// an attached group copies the animation of the one before it
+			// an attached group copies the animation of the one before it,
+			// all but the step, which kitty would default to 50ms and so
+			// redraw 20 times a second for good
 			pl.WriteString("attach\n")
 		} else {
-			fmt.Fprintf(&pl, "animation_step %d\n", g.Step.Milliseconds())
+			step = g.Step
 		}
+		fmt.Fprintf(&pl, "animation_step %d\n", step.Milliseconds())
 		if g.On != "" {
 			// start plus never is the only combination that is safe to send
 			// again: a toggle would turn it off, a start alone times out

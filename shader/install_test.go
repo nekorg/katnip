@@ -120,8 +120,8 @@ func TestInstallWritesStorePipeline(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, pipelineFile))
 	want := "textures a persist\n" +
 		"startgroup\nanimation_step 0\nanimation_start user:fx\nanimation_stop never\noutput_texture a\nshaders glow.slang\nendgroup\n" +
-		"startgroup\nattach\noutput_texture persist\nshaders " + StoreCopy + "\nendgroup\n" +
-		"startgroup\nattach\nshaders blur.slang\nendgroup\n"
+		"startgroup\nattach\nanimation_step 0\noutput_texture persist\nshaders " + StoreCopy + "\nendgroup\n" +
+		"startgroup\nattach\nanimation_step 0\nshaders blur.slang\nendgroup\n"
 	if string(got) != want {
 		t.Fatalf("pipeline:\n%s\nwant:\n%s", got, want)
 	}
