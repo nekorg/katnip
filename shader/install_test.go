@@ -95,6 +95,12 @@ func TestInstallRejects(t *testing.T) {
 		"module as shader":  {Files: effects, Modules: []string{"blur.slang"}, Groups: []Group{{Shaders: []string{"blur.slang"}}}},
 		"strip as module":   {Files: effects, Modules: []string{StripModule}, Groups: []Group{{Shaders: []string{"glow.slang"}}}},
 		"missing module":    {Files: effects, Modules: []string{"nope.slang"}, Groups: []Group{{Shaders: []string{"glow.slang"}}}},
+		"off without on":    {Files: effects, Groups: []Group{{Off: "x", Shaders: []string{"glow.slang"}}}},
+		"off is on":         {Files: effects, Groups: []Group{{On: "x", Off: "x", Shaders: []string{"glow.slang"}}}},
+		"two word off":      {Files: effects, Groups: []Group{{On: "x", Off: "y z", Shaders: []string{"glow.slang"}}}},
+		"viewport outside":  {Files: effects, Textures: []string{"a"}, Groups: []Group{{Output: "a", Viewport: [4]float64{0.5, 0, 0.6, 1}, Shaders: []string{"glow.slang"}}, {Shaders: []string{"glow.slang"}}}},
+		"viewport empty":    {Files: effects, Textures: []string{"a"}, Groups: []Group{{Output: "a", Viewport: [4]float64{0.1, 0, 0, 1}, Shaders: []string{"glow.slang"}}, {Shaders: []string{"glow.slang"}}}},
+		"last viewport":     {Files: effects, Groups: []Group{{Viewport: [4]float64{0, 0, 0.5, 0.5}, Shaders: []string{"glow.slang"}}}},
 	}
 	for name, p := range cases {
 		if _, err := Install(t.TempDir(), p); err == nil {
@@ -157,5 +163,30 @@ func TestInstallWritesModulesAndStampsTheirHash(t *testing.T) {
 	}
 	if pl, _ := os.ReadFile(filepath.Join(dir, pipelineFile)); strings.Contains(string(pl), "lib.slang") {
 		t.Fatalf("a module went into the pipeline:\n%s", pl)
+	}
+}
+
+func TestInstallWritesOffViewportAndLeaderStep(t *testing.T) {
+	dir := t.TempDir()
+	_, err := Install(dir, Pipeline{
+		Files:    effects,
+		Textures: []string{"a"},
+		Groups: []Group{
+			{On: "tick", Off: "idle", Step: time.Millisecond, Output: "a", Viewport: [4]float64{0, 0, 0.25, 0.5}, Shaders: []string{"glow.slang"}},
+			{On: "fx", Step: 16 * time.Millisecond, Output: "a", Shaders: []string{"glow.slang"}},
+			{Attach: true, Shaders: []string{"blur.slang"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, pipelineFile))
+	want := "textures a\n" +
+		"startgroup\nanimation_step 1\nanimation_start user:tick\nanimation_stop user:idle\n" +
+		"viewport_pos 0 0\nviewport_size 0.25 0.5\noutput_texture a\nshaders glow.slang\nendgroup\n" +
+		"startgroup\nanimation_step 16\nanimation_start user:fx\nanimation_stop never\noutput_texture a\nshaders glow.slang\nendgroup\n" +
+		"startgroup\nattach\nanimation_step 16\nshaders blur.slang\nendgroup\n"
+	if string(got) != want {
+		t.Fatalf("pipeline:\n%s\nwant:\n%s", got, want)
 	}
 }

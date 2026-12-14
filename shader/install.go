@@ -49,9 +49,12 @@ const pipelineFile = "katnip.pipeline"
 // Group is one startgroup block of a pipeline.
 type Group struct {
 	// On is the user event that turns the group on for a panel, sent with
-	// Kitty.ShaderEvent. It stays on until the panel closes. Empty means on
-	// for every panel in the instance.
+	// Kitty.ShaderEvent. It stays on until Off or the panel closes. Empty
+	// means on for every panel in the instance.
 	On string
+	// Off is the user event that turns the group off again. Empty means
+	// never. It needs On.
+	Off string
 	// Step is the animation_step, 0 redraws only when content changes. An
 	// attached group takes the step of the group it follows.
 	Step time.Duration
@@ -63,6 +66,10 @@ type Group struct {
 	// Output is the named texture the group writes, "" for the screen. The
 	// last group has to write the screen.
 	Output string
+	// Viewport is the region the group draws, x, y, w, h as fractions of the
+	// screen from its bottom left. Zero is the whole screen, which the last
+	// group has to draw.
+	Viewport [4]float64
 	// Extra are pipeline directives written into the group as they are.
 	Extra []string
 }
@@ -139,6 +146,16 @@ func Install(dir string, p Pipeline) (string, error) {
 			return "", errors.New("shader: the first group has nothing to attach to")
 		case g.Attach && g.On != "":
 			return "", fmt.Errorf("shader: group %d is attached, it cannot have its own event", i)
+		case strings.ContainsAny(g.Off, " \t\n|"):
+			return "", fmt.Errorf("shader: event %q has to be one word", g.Off)
+		case g.Off != "" && g.On == "":
+			return "", fmt.Errorf("shader: group %d has Off without On", i)
+		case g.Off != "" && g.Off == g.On:
+			return "", fmt.Errorf("shader: group %d turns on and off with the same event", i)
+		case !validViewport(g.Viewport):
+			return "", fmt.Errorf("shader: group %d viewport %v is not inside the screen", i, g.Viewport)
+		case g.Viewport != [4]float64{} && last:
+			return "", errors.New("shader: the last group has to draw the whole screen")
 		case g.Output != "" && !declared[g.Output]:
 			return "", fmt.Errorf("shader: group %d writes %q, which is not in Textures", i, g.Output)
 		case g.Output != "" && last:
@@ -155,9 +172,17 @@ func Install(dir string, p Pipeline) (string, error) {
 		}
 		fmt.Fprintf(&pl, "animation_step %d\n", step.Milliseconds())
 		if g.On != "" {
-			// start plus never is the only combination that is safe to send
-			// again: a toggle would turn it off, a start alone times out
-			fmt.Fprintf(&pl, "animation_start user:%s\nanimation_stop never\n", g.On)
+			// start plus never or an event are the only combinations safe to
+			// send again: a toggle would flip it, a start alone times out
+			stop := "never"
+			if g.Off != "" {
+				stop = "user:" + g.Off
+			}
+			fmt.Fprintf(&pl, "animation_start user:%s\nanimation_stop %s\n", g.On, stop)
+		}
+		if g.Viewport != [4]float64{} {
+			v := g.Viewport
+			fmt.Fprintf(&pl, "viewport_pos %g %g\nviewport_size %g %g\n", v[0], v[1], v[2], v[3])
 		}
 		if g.Output != "" {
 			pl.WriteString("output_texture " + g.Output + "\n")
@@ -214,6 +239,14 @@ func Install(dir string, p Pipeline) (string, error) {
 func reserved(name string) bool {
 	return name == StripModule || name == StoreModule || name == pipelineFile ||
 		filepath.Base(name) != name || !strings.HasSuffix(name, ".slang")
+}
+
+// validViewport is zero, or a region of positive size inside the screen
+func validViewport(v [4]float64) bool {
+	if v == [4]float64{} {
+		return true
+	}
+	return v[0] >= 0 && v[1] >= 0 && v[2] > 0 && v[3] > 0 && v[0]+v[2] <= 1 && v[1]+v[3] <= 1
 }
 
 func namedTexture(s string) bool { return s == "a" || s == "b" || s == "persist" }
